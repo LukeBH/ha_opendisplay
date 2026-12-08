@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.1.0";
+const CARD_VERSION = "0.2.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -102,7 +102,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { show_tabs: true, ...config };
+    this._config = { show_tabs: true, show_battery: true, ...config };
     if (config.device_id) this._ui.screenId = config.device_id;
     this._render();
   }
@@ -111,6 +111,13 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first || (!this._unsub && this.isConnected)) this._subscribe();
+    // Battery comes from another integration's sensor: redraw when it changes.
+    const battery = this._battery(this._screen);
+    const key = battery ? `${battery.entityId}|${battery.state}|${battery.voltage}` : "";
+    if (key !== this._batteryKey) {
+      this._batteryKey = key;
+      if (!first && this._state) this._render();
+    }
   }
 
   getCardSize() {
@@ -169,6 +176,38 @@ class OpenDisplayGalleryCard extends HTMLElement {
 
   get _editPlaylist() {
     return this._playlist(this._ui.editPlaylistId) || this._playlist(this._screen?.playlist_id) || this._state?.playlists[0] || null;
+  }
+
+  /** Battery level of a screen, from the OpenDisplay battery sensor (or the configured override). */
+  _battery(screen) {
+    if (!screen || this._config?.show_battery === false || !this._hass) return null;
+    const override = this._config.battery_entity && (this._config.device_id === screen.device_id || this._state?.screens.length === 1);
+    const entityId = override ? this._config.battery_entity : screen.battery_entity_id;
+    if (!entityId) return null;
+    const stateObj = this._hass.states[entityId];
+    const level = stateObj ? Number.parseFloat(stateObj.state) : Number.NaN;
+    const voltageObj = screen.battery_voltage_entity_id ? this._hass.states[screen.battery_voltage_entity_id] : null;
+    const voltage = voltageObj && !Number.isNaN(Number.parseFloat(voltageObj.state))
+      ? `${voltageObj.state} ${voltageObj.attributes.unit_of_measurement || "V"}`
+      : null;
+    return { entityId, state: stateObj?.state, level: Number.isNaN(level) ? null : Math.round(level), voltage };
+  }
+
+  _batteryIcon(level) {
+    if (level === null) return "mdi:battery-unknown";
+    if (level <= 10) return "mdi:battery-alert-variant-outline";
+    if (level >= 95) return "mdi:battery";
+    return `mdi:battery-${Math.round(level / 10) * 10}`;
+  }
+
+  _batteryHtml(screen) {
+    const b = this._battery(screen);
+    if (!b) return "";
+    const level = b.level === null ? "–" : `${b.level}%`;
+    const tone = b.level === null ? "" : b.level <= 15 ? "low" : b.level <= 30 ? "warn" : "";
+    const title = `Battery ${b.level === null ? "unavailable" : level}${b.voltage ? ` (${b.voltage})` : ""}`;
+    return `<button class="battery ${tone}" data-action="more-info" data-entity="${esc(b.entityId)}" title="${esc(title)}">
+      <ha-icon icon="${this._batteryIcon(b.level)}"></ha-icon>${level}</button>`;
   }
 
   _imageSettings(mcid) {
@@ -331,7 +370,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <div class="now-info">
           <div class="label">Now showing</div>
           <div class="title">${esc(screen.current?.title || "—")}</div>
-          <div class="meta">${pos ? `<span>${pos}</span>` : ""}${next}</div>
+          <div class="meta">${this._batteryHtml(screen)}${pos ? `<span>${pos}</span>` : ""}${next}</div>
           <label class="field">
             <span>Playlist</span>
             <select data-action="set-playlist">
@@ -481,6 +520,10 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <div><span>Model</span>${esc(screen.model || "—")}</div>
         <div><span>Resolution</span>${screen.width ? `${screen.width} × ${screen.height}` : "unknown (screen offline)"}</div>
         <div><span>Colours</span>${esc(SCHEME_LABELS[screen.color_scheme] || screen.color_scheme || "—")}</div>
+        ${(() => {
+          const b = this._battery(screen);
+          return b ? `<div><span>Battery</span><button class="link plain" data-action="more-info" data-entity="${esc(b.entityId)}">${b.level === null ? "unavailable" : `${b.level}%`}${b.voltage ? ` · ${esc(b.voltage)}` : ""}</button></div>` : "";
+        })()}
         <div><span>Last update</span>${screen.current?.shown_at ? esc(new Date(screen.current.shown_at).toLocaleString()) : "—"}</div>
       </div>
       <div class="settings">
@@ -581,6 +624,9 @@ class OpenDisplayGalleryCard extends HTMLElement {
         this._ui.screenId = el.dataset.id;
         this._ui.editPlaylistId = null;
         this._render();
+        break;
+      case "more-info":
+        this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: el.dataset.entity }, bubbles: true, composed: true }));
         break;
       case "tab":
         this._ui.tab = el.dataset.tab;
@@ -1048,7 +1094,7 @@ class OpenDisplayGalleryCardEditor extends HTMLElement {
     if (!this._hass || !this._config) return;
     if (!this._form) {
       this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => ({ title: "Title", device_id: "Screen (leave empty to show all screens)", show_tabs: "Show playlist editor and settings" })[s.name];
+      this._form.computeLabel = (s) => ({ title: "Title", device_id: "Screen (leave empty to show all screens)", show_tabs: "Show playlist editor and settings", show_battery: "Show battery level", battery_entity: "Battery sensor (optional: overrides the screen's own sensor; needs a chosen screen)" })[s.name];
       this._form.addEventListener("value-changed", (ev) => {
         const config = { ...ev.detail.value };
         Object.keys(config).forEach((k) => (config[k] === "" || config[k] === undefined) && delete config[k]);
@@ -1058,11 +1104,13 @@ class OpenDisplayGalleryCardEditor extends HTMLElement {
       this.appendChild(this._form);
     }
     this._form.hass = this._hass;
-    this._form.data = { show_tabs: true, ...this._config };
+    this._form.data = { show_tabs: true, show_battery: true, ...this._config };
     this._form.schema = [
       { name: "title", selector: { text: {} } },
       { name: "device_id", selector: { device: { integration: "opendisplay" } } },
       { name: "show_tabs", selector: { boolean: {} } },
+      { name: "show_battery", selector: { boolean: {} } },
+      ...(this._config.show_battery === false ? [] : [{ name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } }]),
     ];
   }
 }
@@ -1100,7 +1148,13 @@ const STYLES = `
   .now-info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .label { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--secondary-text-color); }
   .title { font-size: 1.2rem; font-weight: 500; overflow-wrap: anywhere; }
-  .meta { display: flex; gap: 12px; color: var(--secondary-text-color); font-size: .9rem; flex-wrap: wrap; }
+  .meta { display: flex; gap: 12px; color: var(--secondary-text-color); font-size: .9rem; flex-wrap: wrap; align-items: center; }
+  .battery { display: inline-flex; align-items: center; gap: 2px; border: none; background: none; padding: 2px 6px 2px 2px; border-radius: 12px; color: inherit; font-size: inherit; }
+  .battery:hover { background: rgba(127,127,127,.12); }
+  .battery ha-icon { --mdc-icon-size: 18px; }
+  .battery.warn { color: var(--warning-color, #ff9800); }
+  .battery.low { color: var(--error-color, #db4437); }
+  .link.plain { text-decoration: none; color: var(--primary-text-color); text-align: left; font-size: inherit; }
   .controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 
   .field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--secondary-text-color); min-width: 0; }
