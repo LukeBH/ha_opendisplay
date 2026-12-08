@@ -1,0 +1,15 @@
+{
+  "domain": "opendisplay_gallery",
+  "name": "OpenDisplay Gallery",
+  "after_dependencies": ["image", "camera"],
+  "codeowners": ["@LukeBH"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "media_source", "opendisplay", "websocket_api"],
+  "documentation": "https://github.com/LukeBH/ha_opendisplay",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/LukeBH/ha_opendisplay/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

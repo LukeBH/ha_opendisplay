@@ -1,0 +1,101 @@
+set_playlist:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+          multiple: true
+    playlist:
+      required: true
+      example: "Morning"
+      selector:
+        text:
+    show_now:
+      default: true
+      selector:
+        boolean:
+
+next_image:
+  fields:
+    device_id: &devices
+      required: true
+      selector:
+        device:
+          integration: opendisplay
+          multiple: true
+
+previous_image:
+  fields:
+    device_id: *devices
+
+refresh:
+  fields:
+    device_id: *devices
+
+set_auto_advance:
+  fields:
+    device_id: *devices
+    enabled:
+      required: true
+      default: true
+      selector:
+        boolean:
+
+show_image:
+  fields:
+    device_id: *devices
+    image:
+      required: true
+      selector:
+        media:
+          accept:
+            - image/*
+    fit:
+      selector:
+        select:
+          translation_key: fit
+          options: ["cover", "contain", "stretch", "crop"]
+    rotation:
+      selector:
+        select:
+          options: ["0", "90", "180", "270"]
+    pause_playlist:
+      default: false
+      selector:
+        boolean:
+
+add_image:
+  fields:
+    playlist:
+      required: true
+      selector:
+        text:
+    image:
+      required: true
+      selector:
+        media:
+          accept:
+            - image/*
+    title:
+      selector:
+        text:
+
+create_playlist:
+  fields:
+    name:
+      required: true
+      selector:
+        text:
+    interval:
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 10080
+          unit_of_measurement: min
+          mode: box
+    shuffle:
+      default: false
+      selector:
+        boolean:

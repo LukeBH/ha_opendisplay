@@ -1,0 +1,130 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "OpenDisplay Gallery",
+        "description": "Adds playlists, an image library and a dashboard card for your OpenDisplay screens. Found {screens} OpenDisplay device(s). Screens added later are picked up automatically."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "OpenDisplay Gallery is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "OpenDisplay Gallery options",
+        "data": {
+          "upload_folder": "Upload folder"
+        },
+        "data_description": {
+          "upload_folder": "Folder inside your media library where images uploaded from the dashboard are saved."
+        }
+      }
+    },
+    "error": {
+      "invalid_folder": "Use letters, numbers, spaces, - and _ only (sub-folders separated by /)."
+    }
+  },
+  "entity": {
+    "select": {
+      "playlist": { "name": "Now showing playlist" }
+    },
+    "button": {
+      "next_image": { "name": "Next image" },
+      "previous_image": { "name": "Previous image" },
+      "refresh": { "name": "Refresh image" }
+    },
+    "switch": {
+      "auto_advance": { "name": "Auto advance" }
+    },
+    "sensor": {
+      "current_image": { "name": "Current image" },
+      "status": {
+        "name": "Upload status",
+        "state": {
+          "idle": "Idle",
+          "uploading": "Uploading",
+          "error": "Error"
+        }
+      },
+      "next_change": { "name": "Next image change" }
+    },
+    "image": {
+      "now_showing": { "name": "Now showing" }
+    }
+  },
+  "selector": {
+    "fit": {
+      "options": {
+        "cover": "Crop to fill",
+        "contain": "Fit with borders",
+        "stretch": "Stretch",
+        "crop": "Centre, no scaling"
+      }
+    }
+  },
+  "services": {
+    "set_playlist": {
+      "name": "Set playlist",
+      "description": "Make a playlist the Now Showing playlist of one or more screens.",
+      "fields": {
+        "device_id": { "name": "Screens", "description": "OpenDisplay screens to change." },
+        "playlist": { "name": "Playlist", "description": "Name (or id) of the playlist." },
+        "show_now": { "name": "Show now", "description": "Send the playlist's current image to the screen straight away." }
+      }
+    },
+    "next_image": {
+      "name": "Next image",
+      "description": "Show the next image of the Now Showing playlist.",
+      "fields": { "device_id": { "name": "Screens", "description": "OpenDisplay screens." } }
+    },
+    "previous_image": {
+      "name": "Previous image",
+      "description": "Show the previous image of the Now Showing playlist.",
+      "fields": { "device_id": { "name": "Screens", "description": "OpenDisplay screens." } }
+    },
+    "refresh": {
+      "name": "Refresh",
+      "description": "Send the current image to the screen again.",
+      "fields": { "device_id": { "name": "Screens", "description": "OpenDisplay screens." } }
+    },
+    "set_auto_advance": {
+      "name": "Set auto advance",
+      "description": "Pause or resume timed rotation through the playlist.",
+      "fields": {
+        "device_id": { "name": "Screens", "description": "OpenDisplay screens." },
+        "enabled": { "name": "Enabled", "description": "Rotate images on the playlist's interval." }
+      }
+    },
+    "show_image": {
+      "name": "Show image",
+      "description": "Show any image once, without adding it to a playlist. The playlist carries on at its next change unless paused.",
+      "fields": {
+        "device_id": { "name": "Screens", "description": "OpenDisplay screens." },
+        "image": { "name": "Image", "description": "Image from the media library." },
+        "fit": { "name": "Fit", "description": "How to fit the image (defaults to the image's saved setting)." },
+        "rotation": { "name": "Rotation", "description": "Extra rotation in degrees." },
+        "pause_playlist": { "name": "Pause playlist", "description": "Turn off auto advance so the image stays up." }
+      }
+    },
+    "add_image": {
+      "name": "Add image to playlist",
+      "description": "Append an image from the media library to a playlist.",
+      "fields": {
+        "playlist": { "name": "Playlist", "description": "Name (or id) of the playlist." },
+        "image": { "name": "Image", "description": "Image from the media library." },
+        "title": { "name": "Title", "description": "Optional display title." }
+      }
+    },
+    "create_playlist": {
+      "name": "Create playlist",
+      "description": "Create a new, empty playlist.",
+      "fields": {
+        "name": { "name": "Name", "description": "Playlist name." },
+        "interval": { "name": "Interval", "description": "Minutes between images (0 = manual only)." },
+        "shuffle": { "name": "Shuffle", "description": "Play in random order." }
+      }
+    }
+  }
+}
