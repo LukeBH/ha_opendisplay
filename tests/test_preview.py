@@ -6,7 +6,7 @@ import io
 from unittest.mock import MagicMock
 
 from opendisplay.models.config import DisplayConfig, GlobalConfig
-from PIL import Image
+from PIL import Image, ImageStat
 
 from custom_components.opendisplay_gallery.media import ScreenInfo, _render_preview
 
@@ -50,10 +50,11 @@ def no_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("custom_components.opendisplay_gallery.media._fallback_preview", _fail)
 
 
-def _render(rotation: int, fit: str = "cover") -> Image.Image:
+def _render(rotation: int, fit: str = "cover", mount: int = 0) -> Image.Image:
+    """Render a vertical gradient (dark at the top, light at the bottom)."""
     source = Image.linear_gradient("L").resize((1200, 900)).convert("RGB")
     info = ScreenInfo(800, 480, "BWGBRY", _spectra6_config())
-    data = _render_preview(source, info, fit, rotation, "burkes", None)
+    data = _render_preview(source, info, fit, rotation, "burkes", None, mount)
     return Image.open(io.BytesIO(data)).convert("RGB")
 
 
@@ -67,4 +68,30 @@ def test_spectra6_preview_uses_six_colours() -> None:
 
 def test_portrait_mount_preview_faces_viewer() -> None:
     """A screen mounted at 90 degrees previews in portrait."""
-    assert _render(90).size == (480, 800)
+    assert _render(90, mount=90).size == (480, 800)
+
+
+def _mean(image: Image.Image, box: tuple[int, int, int, int]) -> float:
+    return ImageStat.Stat(image.crop(box).convert("L")).mean[0]
+
+
+def test_image_rotation_keeps_screen_frame() -> None:
+    """Rotating an image turns it inside the frame; the frame keeps the screen's shape."""
+    preview = _render(90)
+    assert preview.size == (800, 480)
+    # Turned clockwise: the gradient's dark top is now on the right.
+    assert _mean(preview, (700, 0, 800, 480)) < _mean(preview, (0, 0, 100, 480)) - 50
+
+
+def test_image_rotation_on_mounted_screen() -> None:
+    """With a portrait mount, an image rotated 90 degrees still fills a portrait frame."""
+    preview = _render(180, mount=90)
+    assert preview.size == (480, 800)
+    assert _mean(preview, (380, 0, 480, 800)) < _mean(preview, (0, 0, 100, 800)) - 50
+
+
+@pytest.mark.parametrize("fit", ["cover", "contain", "stretch", "crop"])
+def test_image_rotation_follows_fit(fit: str) -> None:
+    """Every fit mode fills the screen frame after rotating the image."""
+    preview = _render(90, fit=fit)
+    assert preview.size == (800, 480)

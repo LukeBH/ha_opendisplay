@@ -430,6 +430,7 @@ class GalleryManager:
         return {
             "fit": fit,
             "rotation": (int(screen["rotation"] or 0) + int(image_rotation)) % 360,
+            "mount_rotation": int(screen["rotation"] or 0) % 360,
             "dither_mode": image.get("dither_mode") or screen["dither_mode"],
             "refresh_mode": screen["refresh_mode"],
             "tone_compression": screen.get("tone_compression"),
@@ -438,7 +439,18 @@ class GalleryManager:
     @callback
     def applied_settings(self, device_id: str, current: dict[str, Any]) -> dict[str, Any]:
         """Settings an image was actually sent with (falls back to current settings)."""
-        return current.get("applied") or self.effective_settings(device_id, current)
+        applied = current.get("applied")
+        if not applied:
+            return self.effective_settings(device_id, current)
+        if "mount_rotation" not in applied:
+            # Sent by an older version: assume the current mounting rotation.
+            applied = {**applied, "mount_rotation": self.mount_rotation(device_id)}
+        return applied
+
+    @callback
+    def mount_rotation(self, device_id: str) -> int:
+        """The screen's mounting rotation in degrees."""
+        return int(self.store.screen(device_id)["rotation"] or 0) % 360
 
     @callback
     def _start_push(

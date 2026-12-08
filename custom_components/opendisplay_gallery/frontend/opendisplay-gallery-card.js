@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.3.0";
+const CARD_VERSION = "0.3.1";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -234,6 +234,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
   _previewUrl(deviceId, mcid, params = {}) {
     const query = new URLSearchParams({ device_id: deviceId, media_content_id: mcid });
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && (v !== "" || k === "tone_compression")) query.set(k, v);
+    query.set("cv", CARD_VERSION); // a new version never reuses a cached preview
     return `${API}/preview?${query}`;
   }
 
@@ -339,7 +340,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       if (shown.applied) {
         // Exactly what was sent, even if the image's settings changed since.
         const a = shown.applied;
-        params = { fit: a.fit, rotation_total: a.rotation, dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "" };
+        params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "" };
       } else {
         const settings = this._imageSettings(shown.media_content_id);
         params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression].join("|") };
@@ -962,6 +963,8 @@ class OpenDisplayGalleryCard extends HTMLElement {
       fit: d.fit,
       rotation: d.rotation,
       dither_mode: d.dither_mode || "",
+      mount_rotation: screen.settings.rotation,
+      v: [screen.settings.dither_mode, screen.settings.tone_compression].join("|"),
     });
     const aspect = screen.width && screen.height
       ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)

@@ -188,14 +188,22 @@ class MediaHelper:
         rotation: int,
         dither_mode: str,
         tone_compression: float | None = None,
+        mount_rotation: int = 0,
     ) -> bytes:
-        """Return a PNG showing how the image will look on the screen."""
+        """Return a PNG showing how the image will look on the screen.
+
+        ``rotation`` is the total rotation sent to the screen (mounting plus the
+        image's own). The preview is drawn as the screen is seen once mounted,
+        so the frame keeps the screen's shape and only the image's own rotation
+        shows, fitted into that frame.
+        """
         info = self.screen_info(device_id)
         key = (
             device_id,
             media_content_id,
             fit,
             rotation,
+            mount_rotation,
             dither_mode,
             tone_compression,
             info.width,
@@ -206,7 +214,14 @@ class MediaHelper:
             return cached
         image = await self.async_load(media_content_id)
         data = await self.hass.async_add_executor_job(
-            _render_preview, image, info, fit, rotation, dither_mode, tone_compression
+            _render_preview,
+            image,
+            info,
+            fit,
+            rotation,
+            dither_mode,
+            tone_compression,
+            mount_rotation,
         )
         self._previews.put(key, data)
         return data
@@ -305,16 +320,19 @@ def _render_preview(
     rotation: int,
     dither_mode: str,
     tone_compression: float | None,
+    mount_rotation: int = 0,
 ) -> bytes:
     """Render the dithered preview, using py-opendisplay when possible."""
     result: Image.Image | None = None
     if info.config is not None:
         try:
-            result = _library_preview(image, info.config, fit, rotation, dither_mode, tone_compression)
+            result = _library_preview(
+                image, info.config, fit, rotation, dither_mode, tone_compression, mount_rotation
+            )
         except Exception:  # noqa: BLE001 - fall back to the simple preview
             _LOGGER.debug("py-opendisplay preview failed, using fallback", exc_info=True)
     if result is None:
-        result = _fallback_preview(image, info, fit, rotation, dither_mode)
+        result = _fallback_preview(image, info, fit, (rotation - mount_rotation) % 360, mount_rotation, dither_mode)
     out = io.BytesIO()
     result.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()
@@ -334,6 +352,7 @@ def _library_preview(
     rotation: int,
     dither_mode: str,
     tone_compression: float | None,
+    mount_rotation: int = 0,
 ) -> Image.Image:
     import opendisplay  # noqa: PLC0415 - provided by the opendisplay integration
 
@@ -348,25 +367,31 @@ def _library_preview(
     if tone_compression is not None:
         kwargs["tone"] = tone_compression / 100.0
     _, _, processed = opendisplay.prepare_image(image, **kwargs)
+    # Undo only the mounting rotation: the frame then faces the way the screen
+    # is hung, and the image's own rotation stays visible inside it.
+    mount = opendisplay.Rotation(mount_rotation % 360)
     if hasattr(opendisplay, "preview_image"):
-        return opendisplay.preview_image(processed, config=config, rotate=rotate)
-    # Older library: undo the requested rotation ourselves.
-    return processed.convert("RGB").rotate(rotation % 360, expand=True)
+        return opendisplay.preview_image(processed, config=config, rotate=mount)
+    # Older library: undo the mounting rotation ourselves.
+    return processed.convert("RGB").rotate(mount_rotation % 360, expand=True)
 
 
 def _fallback_preview(
     image: Image.Image,
     info: ScreenInfo,
     fit: str,
-    rotation: int,
+    image_rotation: int,
+    mount_rotation: int,
     dither_mode: str,
 ) -> Image.Image:
+    """Simple preview: the image turned clockwise by its own rotation, fitted
+    into the screen as seen once mounted."""
     width, height = info.width or 800, info.height or 480
+    if mount_rotation % 180 == 90:
+        width, height = height, width
     image = image.convert("RGB")
-    if rotation:
-        image = image.rotate(-rotation, expand=True)
-        if rotation in (90, 270):
-            width, height = height, width
+    if image_rotation:
+        image = image.rotate(-image_rotation, expand=True)
     size = (width, height)
     if fit == "stretch":
         image = image.resize(size, Image.Resampling.LANCZOS)
@@ -387,6 +412,4 @@ def _fallback_preview(
             Image.Dither.NONE if dither_mode == "none" else Image.Dither.FLOYDSTEINBERG
         )
         image = image.quantize(palette=palette_img, dither=dither).convert("RGB")
-    if rotation:
-        image = image.rotate(rotation, expand=True)
     return image

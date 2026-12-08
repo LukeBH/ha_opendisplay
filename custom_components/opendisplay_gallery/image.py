@@ -81,6 +81,7 @@ class NowShowingImage(GalleryEntity, ImageEntity):
                 rotation=settings["rotation"],
                 dither_mode=settings["dither_mode"],
                 tone_compression=settings["tone_compression"],
+                mount_rotation=settings["mount_rotation"],
             )
         except (HomeAssistantError, OSError, ValueError) as err:
             _LOGGER.debug("Preview unavailable: %s", err)
