@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "opendisplay_gallery"
 OPENDISPLAY_DOMAIN: Final = "opendisplay"
-VERSION: Final = "0.3.0"
+VERSION: Final = "0.3.1"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1

@@ -131,6 +131,12 @@ class PreviewView(HomeAssistantView):
                 settings["rotation"] = int(total) % 360
             except ValueError:
                 return web.Response(status=HTTPStatus.BAD_REQUEST)
+        if (mount := request.query.get("mount_rotation")) not in (None, ""):
+            # Mounting rotation an image was sent with (Now Showing).
+            try:
+                settings["mount_rotation"] = int(mount) % 360
+            except ValueError:
+                return web.Response(status=HTTPStatus.BAD_REQUEST)
         if (tone := request.query.get("tone_compression")) is not None:
             try:
                 settings["tone_compression"] = float(tone) if tone else None
@@ -144,6 +150,7 @@ class PreviewView(HomeAssistantView):
                 rotation=settings["rotation"],
                 dither_mode=settings["dither_mode"],
                 tone_compression=settings["tone_compression"],
+                mount_rotation=settings["mount_rotation"],
             )
         except (HomeAssistantError, ValueError, OSError) as err:
             _LOGGER.debug("Preview failed for %s: %s", media_id, err)
