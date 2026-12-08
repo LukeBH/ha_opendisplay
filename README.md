@@ -37,17 +37,21 @@ type: custom:opendisplay-gallery-card
 title: Kitchen frame
 device_id: 0123456789abcdef   # lock the card to one screen (omit to switch between all screens)
 show_tabs: true               # false = compact "now showing + controls" only
+show_battery: true            # battery level next to Now Showing (default true)
+battery_entity: sensor.my_battery  # optional: use a different battery sensor (only with device_id)
 ```
 
 The card has:
 
 | Area | What you can do |
 |---|---|
-| **Now showing** | A dithered preview of what's on the screen; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
+| **Now showing** | A dithered preview of what's on the screen; battery level; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
 | **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, drag to reorder, *show now*, and per-image settings with a side-by-side preview. |
 | **Playlists** | Create, rename, duplicate and delete playlists, or start one on this screen. |
 | **Schedule** | Time + weekday rules that switch this screen's playlist. |
 | **Screen** | Mounting rotation (for portrait frames), dithering algorithm, refresh mode and tone compression. |
+
+**Battery level**: the card finds the OpenDisplay integration's own *Battery* sensor for the screen. The indicator turns orange at 30% and red at 15%, and clicking it opens the sensor's history. The OpenDisplay integration only creates that sensor for screens configured as battery or solar powered. The battery voltage is also shown on the **Screen** tab if you enable the (disabled-by-default) *Battery voltage* sensor. Turn the indicator off with `show_battery: false`.
 
 Uploaded images are saved in your media library under `opendisplay_gallery/` (configurable in the integration's options), so they also appear in HA's Media browser.
 

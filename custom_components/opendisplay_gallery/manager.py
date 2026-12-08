@@ -11,7 +11,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_track_point_in_utc_time,
@@ -223,7 +223,30 @@ class GalleryManager:
             "next_change": screen["next_change"],
             "schedule": screen["schedule"],
             "settings": {key: screen[key] for key in SCREEN_SETTING_KEYS},
+            **self.battery_entities(device_id),
         }
+
+    @callback
+    def battery_entities(self, device_id: str) -> dict[str, str | None]:
+        """Find the screen's battery level / voltage sensors from the OpenDisplay integration.
+
+        They only exist for screens configured as battery or solar powered, and the
+        voltage sensor is disabled by default.
+        """
+        found: dict[str, str | None] = {
+            "battery_entity_id": None,
+            "battery_voltage_entity_id": None,
+        }
+        for entry in er.async_entries_for_device(er.async_get(self.hass), device_id):
+            if entry.domain != "sensor" or entry.disabled_by is not None:
+                continue
+            device_class = entry.device_class or entry.original_device_class
+            unique_id = entry.unique_id or ""
+            if device_class == "battery" or unique_id.endswith("-battery"):
+                found["battery_entity_id"] = entry.entity_id
+            elif unique_id.endswith("-battery_voltage"):
+                found["battery_voltage_entity_id"] = entry.entity_id
+        return found
 
     @callback
     def full_state(self) -> dict[str, Any]:

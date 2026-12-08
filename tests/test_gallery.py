@@ -358,3 +358,43 @@ async def test_applied_settings_are_remembered(
     state = await _first_state(hass_ws_client, hass)
     assert state["screens"][0]["current"]["applied"]["fit"] == "stretch"
     assert upload_calls[-1].data["fit_mode"] == "stretch"
+
+
+async def test_battery_entities_found(hass: HomeAssistant, screen, hass_ws_client) -> None:
+    """The card is told which sensors hold the screen's battery level and voltage."""
+    ent_reg = er.async_get(hass)
+    entry_id = next(iter(hass.config_entries.async_entries("opendisplay"))).entry_id
+    ent_reg.async_get_or_create(
+        "sensor", "opendisplay", "AA:BB:CC:DD:EE:FF-battery",
+        device_id=screen.id, config_entry=hass.config_entries.async_get_entry(entry_id),
+        original_device_class="battery", suggested_object_id="kitchen_battery",
+    )
+    ent_reg.async_get_or_create(
+        "sensor", "opendisplay", "AA:BB:CC:DD:EE:FF-battery_voltage",
+        device_id=screen.id, config_entry=hass.config_entries.async_get_entry(entry_id),
+        original_device_class="voltage", suggested_object_id="kitchen_battery_voltage",
+    )
+    ent_reg.async_get_or_create(
+        "sensor", "opendisplay", "AA:BB:CC:DD:EE:FF-temperature",
+        device_id=screen.id, config_entry=hass.config_entries.async_get_entry(entry_id),
+        original_device_class="temperature", suggested_object_id="kitchen_temperature",
+    )
+    # Set up the gallery after the sensors exist.
+    from homeassistant.setup import async_setup_component
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    assert await async_setup_component(hass, "http", {})
+    gallery = MockConfigEntry(domain=DOMAIN)
+    gallery.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(gallery.entry_id)
+    await _settle(hass)
+
+    state = await _first_state(hass_ws_client, hass)
+    assert state["screens"][0]["battery_entity_id"] == "sensor.kitchen_battery"
+    assert state["screens"][0]["battery_voltage_entity_id"] == "sensor.kitchen_battery_voltage"
+
+
+async def test_no_battery_entities(hass: HomeAssistant, gallery, screen, hass_ws_client) -> None:
+    """Mains-powered screens have no battery sensor."""
+    state = await _first_state(hass_ws_client, hass)
+    assert state["screens"][0]["battery_entity_id"] is None
