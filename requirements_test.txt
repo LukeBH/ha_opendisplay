@@ -1,0 +1,9 @@
+# Test dependencies (used by the Tests workflow and for local runs).
+pytest-homeassistant-custom-component==0.13.375
+py-opendisplay==8.10.1
+probatio==0.13.0
+aiousbwatcher==1.1.2
+serialx==1.15.1
+hassil==3.13.1
+gazetteer-matcher==1.1.0
+home-assistant-frontend==20261125.5
