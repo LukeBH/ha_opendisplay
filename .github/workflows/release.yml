@@ -1,0 +1,42 @@
+name: Release
+
+# Publishes a GitHub release (and tag) named after the version in
+# manifest.json whenever main gets a version that has not been released yet.
+# HACS shows these release numbers instead of commit hashes.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - custom_components/opendisplay_gallery/manifest.json
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read and check version
+        id: version
+        run: |
+          version=$(jq -r .version custom_components/opendisplay_gallery/manifest.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          grep -q "VERSION: Final = \"$version\"" custom_components/opendisplay_gallery/const.py \
+            || { echo "::error::const.py VERSION does not match manifest $version"; exit 1; }
+          grep -q "CARD_VERSION = \"$version\"" custom_components/opendisplay_gallery/frontend/opendisplay-gallery-card.js \
+            || { echo "::error::card CARD_VERSION does not match manifest $version"; exit 1; }
+
+      - name: Create release if missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists"
+          else
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --generate-notes
+          fi

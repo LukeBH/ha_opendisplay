@@ -25,6 +25,8 @@ Images are sent with the official OpenDisplay integration's `opendisplay.upload_
 4. Restart Home Assistant.
 5. Go to **Settings → Devices & services → Add integration** and choose **OpenDisplay Gallery**.
 
+HACS shows the release number (for example `v0.3.0`). Updates appear in Settings → Updates when a new release is published.
+
 Manual install: copy `custom_components/opendisplay_gallery` into your `config/custom_components/` folder and restart.
 
 ## The dashboard card
@@ -146,3 +148,10 @@ actions:
 pip install pytest-homeassistant-custom-component
 pytest
 ```
+
+### Releasing a new version
+
+The version number lives in three places, which must match:
+`custom_components/opendisplay_gallery/manifest.json` (`version`),
+`const.py` (`VERSION`) and the card's `CARD_VERSION`.
+When a change to the manifest version reaches `main`, the *Release* workflow creates a GitHub release named `vX.Y.Z`. HACS shows that number and offers it as an update.

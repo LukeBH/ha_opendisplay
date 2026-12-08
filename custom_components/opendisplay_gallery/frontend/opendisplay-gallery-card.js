@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.3.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
