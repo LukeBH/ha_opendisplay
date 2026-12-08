@@ -1,0 +1,144 @@
+# OpenDisplay Gallery for Home Assistant
+
+A custom integration that turns your [OpenDisplay](https://www.home-assistant.io/integrations/opendisplay) e-paper screens into a picture frame you can manage from the dashboard:
+
+- **Now Showing**: each screen plays one of your playlists. Change it from the dashboard, an automation or a schedule.
+- **Playlists**: as many as you like, shared by all screens. Each playlist can change images on a timer (5 minutes to a week, or manual only) and can be shuffled.
+- **Image library**: add images from anything in Home Assistant's media browser (local media, NAS, Immich, cameras…) or **upload straight from your phone or computer**.
+- **Per-image settings**: crop to fill, fit with borders, stretch or centre, plus rotation and dithering. Each image remembers its own settings.
+- **True previews**: see the image fitted and dithered to *your* screen's colours (e.g. Spectra 6) before you send it.
+- **Schedules**: for example "weekdays at 07:00 → *Morning* playlist", set up per screen in the card.
+- **Automation-friendly**: actions, entities and events for everything.
+
+Images are sent with the official OpenDisplay integration's `opendisplay.upload_image` action, so connection, encryption and Bluetooth handling stay with the official integration.
+
+## Requirements
+
+- Home Assistant **2026.4** or newer.
+- Your screens set up with the built-in **OpenDisplay** integration (Settings → Devices & services). Check that the official *Upload image* action works for your screen first.
+
+## Installation (HACS)
+
+1. In HACS, open the menu (⋮) → **Custom repositories**.
+2. Add `https://github.com/LukeBH/ha_opendisplay` with type **Integration**.
+3. Find **OpenDisplay Gallery** in HACS and download it.
+4. Restart Home Assistant.
+5. Go to **Settings → Devices & services → Add integration** and choose **OpenDisplay Gallery**.
+
+Manual install: copy `custom_components/opendisplay_gallery` into your `config/custom_components/` folder and restart.
+
+## The dashboard card
+
+The card is registered automatically; you don't need to add a resource. Edit a dashboard → **Add card** → search for **OpenDisplay Gallery**, or use YAML:
+
+```yaml
+type: custom:opendisplay-gallery-card
+# Optional:
+title: Kitchen frame
+device_id: 0123456789abcdef   # lock the card to one screen (omit to switch between all screens)
+show_tabs: true               # false = compact "now showing + controls" only
+```
+
+The card has:
+
+| Area | What you can do |
+|---|---|
+| **Now showing** | A dithered preview of what's on the screen; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
+| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, drag to reorder, *show now*, and per-image settings with a side-by-side preview. |
+| **Playlists** | Create, rename, duplicate and delete playlists, or start one on this screen. |
+| **Schedule** | Time + weekday rules that switch this screen's playlist. |
+| **Screen** | Mounting rotation (for portrait frames), dithering algorithm, refresh mode and tone compression. |
+
+Uploaded images are saved in your media library under `opendisplay_gallery/` (configurable in the integration's options), so they also appear in HA's Media browser.
+
+## Entities
+
+For each screen, a companion device **"<screen name> Gallery"** is created with:
+
+| Entity | Purpose |
+|---|---|
+| `select.*_now_showing_playlist` | The Now Showing playlist. Changing it shows that playlist's current image. |
+| `button.*_next_image` / `*_previous_image` / `*_refresh_image` | Playback controls. |
+| `switch.*_auto_advance` | Timed rotation on or off. |
+| `sensor.*_current_image` | Title of the image on screen (attributes: playlist, position, media id, shown at). |
+| `sensor.*_upload_status` | `idle` / `uploading` / `error` (attribute `error` holds the reason). |
+| `sensor.*_next_image_change` | When the next automatic change happens. |
+| `image.*_now_showing` | Dithered preview of the screen, for a picture card. |
+
+## Actions (for automations and scripts)
+
+| Action | Fields |
+|---|---|
+| `opendisplay_gallery.set_playlist` | `device_id` (one or more screens), `playlist` (name or id), `show_now` (default true) |
+| `opendisplay_gallery.next_image` / `previous_image` / `refresh` | `device_id` |
+| `opendisplay_gallery.set_auto_advance` | `device_id`, `enabled` |
+| `opendisplay_gallery.show_image` | `device_id`, `image` (media selector), optional `fit`, `rotation`, `pause_playlist` |
+| `opendisplay_gallery.add_image` | `playlist`, `image`, optional `title` |
+| `opendisplay_gallery.create_playlist` | `name`, `interval` (minutes, 0 = manual), `shuffle`; returns the new playlist id |
+
+### Examples
+
+Switch to a different playlist when everyone leaves:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: zone.home
+    to: "0"
+actions:
+  - action: opendisplay_gallery.set_playlist
+    data:
+      device_id: 0123456789abcdef
+      playlist: Away
+```
+
+Show a doorbell snapshot for 10 minutes, then resume the playlist:
+
+```yaml
+actions:
+  - action: opendisplay_gallery.show_image
+    data:
+      device_id: 0123456789abcdef
+      image:
+        media_content_id: media-source://camera/camera.front_door
+        media_content_type: image/jpeg
+      fit: cover
+      pause_playlist: true
+  - delay: "00:10:00"
+  - action: opendisplay_gallery.set_auto_advance
+    data:
+      device_id: 0123456789abcdef
+      enabled: true
+  - action: opendisplay_gallery.refresh
+    data:
+      device_id: 0123456789abcdef
+```
+
+(Use `opendisplay_gallery.next_image` instead of `refresh` to move on rather than restoring the previous image.)
+
+### Events
+
+- `opendisplay_gallery_image_shown`: `device_id`, `screen`, `title`, `media_content_id`, `playlist_id`, `item_id`
+- `opendisplay_gallery_upload_failed`: the same fields plus `error`
+
+## How playback works
+
+- Each screen remembers its position in **every** playlist, so switching back to a playlist resumes where it left off.
+- Shuffle shows every image once per round, in a new random order each round.
+- If an upload fails (for example, the screen is out of Bluetooth range), the card and the `upload_status` sensor show the error. The same image is retried after 5 minutes, up to 3 times.
+- After a restart, the next change happens at its originally scheduled time; the integration doesn't refresh every screen at start-up.
+- A playlist with a single image isn't re-sent on every interval, which saves battery.
+
+## Tips
+
+- **Battery**: every refresh uses power. Intervals of an hour or more are kind to battery-powered screens.
+- **Bluetooth range**: image uploads need an *active* Bluetooth connection. Use a local adapter or an ESPHome Bluetooth proxy; Shelly proxies can't do this.
+- **Portrait frames**: set *Mounting rotation* on the **Screen** tab. Previews and crops then follow the frame's orientation.
+- **Preview accuracy**: previews use the same `py-opendisplay` processing as the real upload, with your screen's measured colour palette when it's known. The screen must have been reachable since HA started for its size and colours to be known.
+
+## Development
+
+```bash
+pip install pytest-homeassistant-custom-component
+pytest
+```
