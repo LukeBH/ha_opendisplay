@@ -49,7 +49,7 @@ class NowShowingImage(GalleryEntity, ImageEntity):
         key = (
             current.get("media_content_id"),
             current.get("shown_at"),
-            tuple(sorted(self.manager.effective_settings(self.device_id, current).items())),
+            tuple(sorted(self.manager.applied_settings(self.device_id, current).items())),
         )
         if key != self._shown_key:
             self._shown_key = key
@@ -72,7 +72,7 @@ class NowShowingImage(GalleryEntity, ImageEntity):
         current = self.screen.get("current")
         if not current:
             return None
-        settings = self.manager.effective_settings(self.device_id, current)
+        settings = self.manager.applied_settings(self.device_id, current)
         try:
             return await self.manager.media.async_preview(
                 self.device_id,

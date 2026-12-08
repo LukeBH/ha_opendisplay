@@ -125,6 +125,17 @@ class PreviewView(HomeAssistantView):
         settings = manager.effective_settings(device_id, target)
         if dither := request.query.get("dither_mode"):
             settings["dither_mode"] = dither
+        if (total := request.query.get("rotation_total")) is not None:
+            # Exact rotation an image was sent with (already includes the screen's).
+            try:
+                settings["rotation"] = int(total) % 360
+            except ValueError:
+                return web.Response(status=HTTPStatus.BAD_REQUEST)
+        if (tone := request.query.get("tone_compression")) is not None:
+            try:
+                settings["tone_compression"] = float(tone) if tone else None
+            except ValueError:
+                return web.Response(status=HTTPStatus.BAD_REQUEST)
         try:
             data = await manager.media.async_preview(
                 device_id,

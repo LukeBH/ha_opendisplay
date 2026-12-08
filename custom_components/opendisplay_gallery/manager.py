@@ -413,6 +413,11 @@ class GalleryManager:
         }
 
     @callback
+    def applied_settings(self, device_id: str, current: dict[str, Any]) -> dict[str, Any]:
+        """Settings an image was actually sent with (falls back to current settings)."""
+        return current.get("applied") or self.effective_settings(device_id, current)
+
+    @callback
     def _start_push(
         self, device_id: str, target: dict[str, Any], *, retry: bool = False
     ) -> None:
@@ -469,7 +474,11 @@ class GalleryManager:
         runtime.pending = None
         runtime.retries = 0
         runtime.retry_target = None
-        screen["current"] = {**target, "shown_at": dt_util.utcnow().isoformat()}
+        screen["current"] = {
+            **target,
+            "shown_at": dt_util.utcnow().isoformat(),
+            "applied": settings,
+        }
         self.store.async_save()
         self._schedule_advance(device_id)
         self.hass.bus.async_fire(

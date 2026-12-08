@@ -338,3 +338,23 @@ async def test_unload(hass: HomeAssistant, gallery) -> None:
     """The entry unloads cleanly."""
     assert await hass.config_entries.async_unload(gallery.entry_id)
     await _settle(hass)
+
+
+async def test_applied_settings_are_remembered(
+    hass: HomeAssistant, gallery, screen, upload_calls, hass_ws_client
+) -> None:
+    """Now Showing keeps the settings an image was actually sent with."""
+    _, call = await _ws(hass_ws_client, hass)
+    state = await _first_state(hass_ws_client, hass)
+    playlist_id = state["playlists"][0]["id"]
+    await call("playlist/add_items", playlist_id=playlist_id, items=[{"media_content_id": media_id("red")}])
+    await call("screen/set_playlist", device_id=screen.id, playlist_id=playlist_id)
+    await _settle(hass)
+    await call("image/update", media_content_id=media_id("red"), fit="stretch")
+    state = await _first_state(hass_ws_client, hass)
+    assert state["screens"][0]["current"]["applied"]["fit"] == "cover"
+    await call("screen/refresh", device_id=screen.id)
+    await _settle(hass)
+    state = await _first_state(hass_ws_client, hass)
+    assert state["screens"][0]["current"]["applied"]["fit"] == "stretch"
+    assert upload_calls[-1].data["fit_mode"] == "stretch"
