@@ -70,12 +70,14 @@ class GalleryStore:
         self.playlists: dict[str, dict[str, Any]] = {}
         self.images: dict[str, dict[str, Any]] = {}
         self.screens: dict[str, dict[str, Any]] = {}
+        self.flags: dict[str, Any] = {}
 
     async def async_load(self) -> None:
         """Load data from disk."""
         data = await self._store.async_load() or {}
         self.playlists = data.get("playlists", {})
         self.images = data.get("images", {})
+        self.flags = data.get("flags", {})
         self.screens = {
             dev_id: {**default_screen(), **screen}
             for dev_id, screen in data.get("screens", {}).items()
@@ -99,6 +101,7 @@ class GalleryStore:
             "playlists": self.playlists,
             "images": self.images,
             "screens": self.screens,
+            "flags": self.flags,
         }
 
     # ------------------------------------------------------------------ screens
@@ -198,7 +201,8 @@ class GalleryStore:
                 "media_content_id": item["media_content_id"],
                 "media_content_type": item.get("media_content_type") or "image/jpeg",
                 "title": item.get("title")
-                or item["media_content_id"].rsplit("/", 1)[-1],
+                or item["media_content_id"].rstrip("/").rsplit("/", 1)[-1]
+                or item["media_content_id"],
             }
             for item in items
         ]

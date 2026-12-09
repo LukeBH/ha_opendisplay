@@ -6,13 +6,35 @@ from typing import Final
 
 DOMAIN: Final = "opendisplay_gallery"
 OPENDISPLAY_DOMAIN: Final = "opendisplay"
-VERSION: Final = "0.3.1"
+VERSION: Final = "0.4.0"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
 
 CONF_UPLOAD_FOLDER: Final = "upload_folder"
 DEFAULT_UPLOAD_FOLDER: Final = "opendisplay_gallery"
+
+# Dashboard pages
+CONF_RENDERER: Final = "renderer"
+CONF_RENDERER_URL: Final = "renderer_url"
+CONF_RENDERER_OPTIONS: Final = "renderer_options"
+RENDERER_PUPPET: Final = "puppet"
+RENDERER_KINDLE: Final = "kindle"
+RENDERER_URL: Final = "url"
+RENDERERS: Final = [RENDERER_PUPPET, RENDERER_KINDLE, RENDERER_URL]
+DEFAULT_RENDERER: Final = RENDERER_PUPPET
+# Host names of the apps on Home Assistant's internal network.
+DEFAULT_RENDERER_URLS: Final = {
+    RENDERER_PUPPET: "http://0f1cc410-puppet:10000",
+    RENDERER_KINDLE: "http://a877bbfb-kindle-screensaver:5000",
+    RENDERER_URL: "http://0f1cc410-puppet:10000/{path}?viewport={width}x{height}",
+}
+DASHBOARD_PREFIX: Final = f"{DOMAIN}://dashboard/"
+DASHBOARD_CONTENT_TYPE: Final = "dashboard"
+DASHBOARD_PLAYLIST_NAME: Final = "Dashboard"
+DASHBOARD_RENDER_FOLDER: Final = ".dashboards"
+DASHBOARD_CACHE_SECONDS: Final = 120
+RENDER_TIMEOUT_SECONDS: Final = 120
 
 # Upload limits
 MAX_UPLOAD_BYTES: Final = 40 * 1024 * 1024

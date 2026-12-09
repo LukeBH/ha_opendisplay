@@ -81,6 +81,35 @@ add_image:
       selector:
         text:
 
+add_dashboard_page:
+  fields:
+    playlist:
+      required: true
+      default: Dashboard
+      selector:
+        text:
+    path:
+      required: true
+      example: lovelace-home/0
+      selector:
+        text:
+    title:
+      selector:
+        text:
+
+show_dashboard_page:
+  fields:
+    device_id: *devices
+    path:
+      required: true
+      example: lovelace-home/0
+      selector:
+        text:
+    pause_playlist:
+      default: false
+      selector:
+        boolean:
+
 create_playlist:
   fields:
     name:

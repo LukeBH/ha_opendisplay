@@ -19,11 +19,15 @@ from .const import (
     ATTR_ROTATION,
     ATTR_SHOW_NOW,
     ATTR_TITLE,
+    DASHBOARD_CONTENT_TYPE,
     DOMAIN,
     FIT_MODES,
     ROTATIONS,
 )
 from .manager import GalleryManager
+from .renderer import dashboard_media_id, normalize_path
+
+ATTR_PATH = "path"
 
 ATTR_DEVICE_ID = "device_id"
 
@@ -64,6 +68,20 @@ SCHEMA_ADD_IMAGE = vol.Schema(
         vol.Required(ATTR_PLAYLIST): cv.string,
         vol.Required(ATTR_IMAGE): IMAGE,
         vol.Optional(ATTR_TITLE): cv.string,
+    }
+)
+SCHEMA_ADD_DASHBOARD = vol.Schema(
+    {
+        vol.Required(ATTR_PLAYLIST): cv.string,
+        vol.Required(ATTR_PATH): cv.string,
+        vol.Optional(ATTR_TITLE): cv.string,
+    }
+)
+SCHEMA_SHOW_DASHBOARD = vol.Schema(
+    {
+        vol.Required(ATTR_DEVICE_ID): DEVICES,
+        vol.Required(ATTR_PATH): cv.string,
+        vol.Optional(ATTR_PAUSE, default=False): cv.boolean,
     }
 )
 SCHEMA_CREATE_PLAYLIST = vol.Schema(
@@ -141,6 +159,38 @@ def async_setup_services(hass: HomeAssistant) -> None:
         )
         manager.playlists_changed(playlist["id"])
 
+    async def add_dashboard_page(call: ServiceCall) -> None:
+        manager = _manager(hass)
+        playlist = manager.require_playlist(call.data[ATTR_PLAYLIST])
+        path = normalize_path(call.data[ATTR_PATH])
+        if not path:
+            raise ServiceValidationError("Enter a dashboard page, for example lovelace/0")
+        manager.store.add_items(
+            playlist["id"],
+            [
+                {
+                    "media_content_id": dashboard_media_id(path),
+                    "media_content_type": DASHBOARD_CONTENT_TYPE,
+                    "title": call.data.get(ATTR_TITLE) or path,
+                }
+            ],
+        )
+        manager.playlists_changed(playlist["id"])
+
+    async def show_dashboard_page(call: ServiceCall) -> None:
+        manager = _manager(hass)
+        path = normalize_path(call.data[ATTR_PATH])
+        if not path:
+            raise ServiceValidationError("Enter a dashboard page, for example lovelace/0")
+        for device_id in call.data[ATTR_DEVICE_ID]:
+            await manager.async_show_media(
+                device_id,
+                dashboard_media_id(path),
+                DASHBOARD_CONTENT_TYPE,
+                title=path,
+                pause=call.data[ATTR_PAUSE],
+            )
+
     async def create_playlist(call: ServiceCall) -> dict[str, Any]:
         manager = _manager(hass)
         playlist = manager.store.create_playlist(
@@ -159,6 +209,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register(DOMAIN, "set_auto_advance", set_auto_advance, SCHEMA_AUTO_ADVANCE)
     register(DOMAIN, "show_image", show_image, SCHEMA_SHOW_IMAGE)
     register(DOMAIN, "add_image", add_image, SCHEMA_ADD_IMAGE)
+    register(DOMAIN, "add_dashboard_page", add_dashboard_page, SCHEMA_ADD_DASHBOARD)
+    register(DOMAIN, "show_dashboard_page", show_dashboard_page, SCHEMA_SHOW_DASHBOARD)
     register(
         DOMAIN,
         "create_playlist",

@@ -34,7 +34,8 @@ from .const import (
     STATUS_IDLE,
     STATUS_UPLOADING,
 )
-from .media import MediaHelper
+from .media import MediaHelper, render_size
+from .renderer import is_dashboard
 from .store import GalleryStore, new_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -255,6 +256,10 @@ class GalleryManager:
             "screens": [self.screen_state(d) for d in self.runtime],
             "playlists": list(self.store.playlists.values()),
             "images": self.store.images,
+            "renderer": {
+                "type": self.media.renderer.config.kind if self.media.renderer else None,
+                "url": self.media.renderer.config.url if self.media.renderer else None,
+            },
         }
 
     # ================================================================= actions
@@ -290,10 +295,14 @@ class GalleryManager:
             self.notify()
             return
         current = screen.get("current") or {}
-        if auto and current.get("item_id") == item["id"] and current.get(
-            "media_content_id"
-        ) == item["media_content_id"]:
+        if (
+            auto
+            and current.get("item_id") == item["id"]
+            and current.get("media_content_id") == item["media_content_id"]
+            and not is_dashboard(item["media_content_id"])
+        ):
             # Single-image playlist: don't wear the battery re-sending the same image.
+            # (A dashboard page is re-rendered and re-sent: its content changes.)
             self._schedule_advance(device_id)
             self.notify()
             return
@@ -431,7 +440,9 @@ class GalleryManager:
             "fit": fit,
             "rotation": (int(screen["rotation"] or 0) + int(image_rotation)) % 360,
             "mount_rotation": int(screen["rotation"] or 0) % 360,
-            "dither_mode": image.get("dither_mode") or screen["dither_mode"],
+            # Dashboard pages default to no dithering: flat colours and text stay crisp.
+            "dither_mode": image.get("dither_mode")
+            or ("none" if is_dashboard(target["media_content_id"]) else screen["dither_mode"]),
             "refresh_mode": screen["refresh_mode"],
             "tone_compression": screen.get("tone_compression"),
         }
@@ -477,12 +488,24 @@ class GalleryManager:
     async def _async_push(self, device_id: str, target: dict[str, Any], generation: int) -> None:
         runtime = self.runtime[device_id]
         settings = self.effective_settings(device_id, target)
+        image = {
+            "media_content_id": target["media_content_id"],
+            "media_content_type": target["media_content_type"],
+        }
+        rendered: str | None = None
+        if is_dashboard(target["media_content_id"]):
+            try:
+                rendered = await self._async_render(device_id, target, settings)
+            except Exception as err:  # noqa: BLE001 - surface any failure in the UI
+                if generation == runtime.generation:
+                    self._handle_failure(device_id, target, err)
+                return
+            if generation != runtime.generation:
+                return
+            image = {"media_content_id": rendered, "media_content_type": "image/png"}
         data: dict[str, Any] = {
             "device_id": device_id,
-            "image": {
-                "media_content_id": target["media_content_id"],
-                "media_content_type": target["media_content_type"],
-            },
+            "image": image,
             "rotation": settings["rotation"],
             "dither_mode": settings["dither_mode"],
             "refresh_mode": settings["refresh_mode"],
@@ -514,6 +537,8 @@ class GalleryManager:
             "shown_at": dt_util.utcnow().isoformat(),
             "applied": settings,
         }
+        if rendered:
+            screen["current"]["rendered_media_content_id"] = rendered
         self.store.async_save()
         self._schedule_advance(device_id)
         self.hass.bus.async_fire(
@@ -521,6 +546,18 @@ class GalleryManager:
             {"device_id": device_id, **target, "screen": self.screen_name(device_id)},
         )
         self.notify()
+
+    async def _async_render(
+        self, device_id: str, target: dict[str, Any], settings: dict[str, Any]
+    ) -> str:
+        """Render a dashboard page at the screen's size; return the saved image's id."""
+        size = render_size(
+            self.media.screen_info(device_id),
+            settings["rotation"],
+            settings["mount_rotation"],
+        )
+        data = await self.media.async_render_dashboard(target["media_content_id"], size)
+        return await self.media.async_save_render(device_id, data)
 
     @callback
     def _handle_failure(self, device_id: str, target: dict[str, Any], err: Exception) -> None:

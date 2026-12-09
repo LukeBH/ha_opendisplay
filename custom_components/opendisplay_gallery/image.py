@@ -76,7 +76,8 @@ class NowShowingImage(GalleryEntity, ImageEntity):
         try:
             return await self.manager.media.async_preview(
                 self.device_id,
-                current["media_content_id"],
+                # A dashboard page shows what was rendered and sent, not a new render.
+                current.get("rendered_media_content_id") or current["media_content_id"],
                 fit=settings["fit"],
                 rotation=settings["rotation"],
                 dither_mode=settings["dither_mode"],
