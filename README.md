@@ -7,6 +7,7 @@ A custom integration that turns your [OpenDisplay](https://www.home-assistant.io
 - **Image library**: add images from anything in Home Assistant's media browser (local media, NAS, Immich, cameras…) or **upload straight from your phone or computer**.
 - **Per-image settings**: crop to fill, fit with borders, stretch or centre, plus rotation and dithering. Each image remembers its own settings.
 - **True previews**: see the image fitted and dithered to *your* screen's colours (e.g. Spectra 6) before you send it.
+- **Dashboard pages**: show Home Assistant dashboard views on the screen, rendered fresh each time. Mix them with photos, or rotate between them in the built-in *Dashboard* playlist.
 - **Schedules**: for example "weekdays at 07:00 → *Morning* playlist", set up per screen in the card.
 - **Automation-friendly**: actions, entities and events for everything.
 
@@ -48,7 +49,7 @@ The card has:
 | Area | What you can do |
 |---|---|
 | **Now showing** | A dithered preview of what's on the screen; battery level; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
-| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, drag to reorder, *show now*, and per-image settings with a side-by-side preview. |
+| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, **Dashboard page**, drag to reorder, *show now*, and per-image settings with a side-by-side preview. |
 | **Playlists** | Create, rename, duplicate and delete playlists, or start one on this screen. |
 | **Schedule** | Time + weekday rules that switch this screen's playlist. |
 | **Screen** | Mounting rotation (for portrait frames), dithering algorithm, refresh mode and tone compression. |
@@ -56,6 +57,27 @@ The card has:
 **Battery level**: the card finds the OpenDisplay integration's own *Battery* sensor for the screen. The indicator turns orange at 30% and red at 15%, and clicking it opens the sensor's history. The OpenDisplay integration only creates that sensor for screens configured as battery or solar powered. The battery voltage is also shown on the **Screen** tab if you enable the (disabled-by-default) *Battery voltage* sensor. Turn the indicator off with `show_battery: false`.
 
 Uploaded images are saved in your media library under `opendisplay_gallery/` (configurable in the integration's options), so they also appear in HA's Media browser.
+
+## Dashboard pages
+
+A playlist can hold dashboard pages as well as images. Each time a page comes up, it's rendered at the screen's exact size, so it always shows the latest states. A **Dashboard** playlist is created for you, changing page every 15 minutes. With just one page in it, that page is refreshed every 15 minutes instead. Use **Change every** to set how often.
+
+Home Assistant can't take screenshots itself, so a separate app renders the pages. Choose it under **Settings → Devices & services → OpenDisplay Gallery → Configure**:
+
+| Renderer | Setup |
+|---|---|
+| **Puppet app** (default) | Add the repository `https://github.com/balloob/home-assistant-addons` in **Settings → Apps**, install **Puppet**, and paste a long-lived access token into its configuration. Then start it. Any page can then be rendered, at any size. Leave *Renderer address* blank: the app's usual address (`http://0f1cc410-puppet:10000`) is used. |
+| **Lovelace Kindle Screensaver app** | Pages are the numbered pages set up in that app's settings (`HA_SCREENSHOT_URL`, `HA_SCREENSHOT_URL_2`…). In the card, you pick a page number. The size comes from that app's settings. |
+| **Custom URL** | Any address that returns an image, with `{path}`, `{width}` and `{height}` placeholders. |
+
+To add a page, open the **Images** tab, choose a playlist and click **Dashboard page**. Then pick a dashboard and view, or type the page as it appears in your browser's address bar (for example `lovelace/0`). **Preview** shows how the page will look on the screen.
+
+Tips for good-looking pages:
+
+- **Hide the header**: with the [Kiosk Mode](https://github.com/NemesisRE/kiosk-mode) card from HACS, add `?kiosk` to the page.
+- **Theme**: an e-ink theme such as [Graphite](https://github.com/TilmanGriesel/graphite) keeps contrast high. With Puppet, put `theme=Graphite E-ink Light` in *Extra Puppet options*. Puppet changes the theme for the user whose token it uses, so give Puppet its own Home Assistant user.
+- **Dithering**: pages default to *no dithering*, which keeps text and icons sharp. Change it per page with the ⚙ button on its tile.
+- **Rendering takes a few seconds** (around 10 s when Puppet's browser starts cold). If rendering fails, the error shows in the card and the page is retried like an image.
 
 ## Entities
 
@@ -80,6 +102,8 @@ For each screen, a companion device **"<screen name> Gallery"** is created with:
 | `opendisplay_gallery.set_auto_advance` | `device_id`, `enabled` |
 | `opendisplay_gallery.show_image` | `device_id`, `image` (media selector), optional `fit`, `rotation`, `pause_playlist` |
 | `opendisplay_gallery.add_image` | `playlist`, `image`, optional `title` |
+| `opendisplay_gallery.add_dashboard_page` | `playlist`, `path` (e.g. `lovelace-home/0`, or a page number for Kindle Screensaver), optional `title` |
+| `opendisplay_gallery.show_dashboard_page` | `device_id`, `path`, optional `pause_playlist` |
 | `opendisplay_gallery.create_playlist` | `name`, `interval` (minutes, 0 = manual), `shuffle`; returns the new playlist id |
 
 ### Examples
@@ -133,7 +157,7 @@ actions:
 - Shuffle shows every image once per round, in a new random order each round.
 - If an upload fails (for example, the screen is out of Bluetooth range), the card and the `upload_status` sensor show the error. The same image is retried after 5 minutes, up to 3 times.
 - After a restart, the next change happens at its originally scheduled time; the integration doesn't refresh every screen at start-up.
-- A playlist with a single image isn't re-sent on every interval, which saves battery.
+- A playlist with a single image isn't re-sent on every interval, which saves battery. A single dashboard page *is* re-rendered and re-sent, because its content changes.
 
 ## Tips
 

@@ -14,7 +14,13 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CARD_FILENAME,
+    CONF_RENDERER,
+    CONF_RENDERER_OPTIONS,
+    CONF_RENDERER_URL,
     CONF_UPLOAD_FOLDER,
+    DASHBOARD_PLAYLIST_NAME,
+    DEFAULT_RENDERER,
+    DEFAULT_RENDERER_URLS,
     DEFAULT_UPLOAD_FOLDER,
     DOMAIN,
     URL_BASE,
@@ -23,6 +29,7 @@ from .const import (
 from .http import PreviewView, ThumbnailView, UploadView
 from .manager import GalleryManager
 from .media import MediaHelper
+from .renderer import DashboardRenderer, RendererConfig
 from .services import async_setup_services
 from .store import GalleryStore
 from .websocket import async_register as async_register_websocket
@@ -76,8 +83,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: GalleryConfigEntry) -> b
     await store.async_load()
     if not store.playlists:
         store.create_playlist("My images", interval=60)
+    if not store.flags.get("dashboard_playlist"):
+        # Added once (also for existing installs); deleting it is respected.
+        if store.find_playlist(DASHBOARD_PLAYLIST_NAME) is None:
+            store.create_playlist(DASHBOARD_PLAYLIST_NAME, interval=15)
+        store.flags["dashboard_playlist"] = True
+        store.async_save()
+    kind = entry.options.get(CONF_RENDERER, DEFAULT_RENDERER)
+    renderer = DashboardRenderer(
+        hass,
+        RendererConfig(
+            kind=kind,
+            url=entry.options.get(CONF_RENDERER_URL) or DEFAULT_RENDERER_URLS[kind],
+            options=entry.options.get(CONF_RENDERER_OPTIONS, ""),
+        ),
+    )
     media = MediaHelper(
-        hass, entry.options.get(CONF_UPLOAD_FOLDER, DEFAULT_UPLOAD_FOLDER)
+        hass, entry.options.get(CONF_UPLOAD_FOLDER, DEFAULT_UPLOAD_FOLDER), renderer
     )
     manager = GalleryManager(hass, entry, store, media)
     entry.runtime_data = manager

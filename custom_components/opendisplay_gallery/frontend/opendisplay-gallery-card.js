@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.3.1";
+const CARD_VERSION = "0.4.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -52,6 +52,10 @@ const INTERVAL_PRESETS = [
 
 const esc = (value) =>
   String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const DASHBOARD_PREFIX = `${DOMAIN}://dashboard/`;
+const isDashboard = (mcid) => String(mcid || "").startsWith(DASHBOARD_PREFIX);
+const dashboardPath = (mcid) => String(mcid || "").slice(DASHBOARD_PREFIX.length);
 
 const isImageItem = (item) =>
   item.media_class === "image" || String(item.media_content_type || "").startsWith("image/");
@@ -347,7 +351,13 @@ class OpenDisplayGalleryCard extends HTMLElement {
         if (shown.fit) params.fit = shown.fit;
         if (shown.rotation !== undefined && shown.rotation !== null) params.rotation = shown.rotation;
       }
-      preview = `<img class="screen-img" data-src="${esc(this._previewUrl(screen.device_id, shown.media_content_id, params))}" alt="">`;
+      let mcid = shown.media_content_id;
+      if (shown.rendered_media_content_id) {
+        // A dashboard page: show the render that was sent, not a new one.
+        mcid = shown.rendered_media_content_id;
+        params.shown = shown.shown_at;
+      }
+      preview = `<img class="screen-img" data-src="${esc(this._previewUrl(screen.device_id, mcid, params))}" alt="">`;
     }
     const aspect = screen.width && screen.height
       ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
@@ -421,14 +431,16 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const currentId = isActive ? screen.current?.item_id : null;
     const items = playlist.items
       .map((item, index) => `
-        <div class="tile ${item.id === currentId ? "current" : ""}" draggable="true" data-item="${item.id}">
-          <img data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">
+        <div class="tile ${item.id === currentId ? "current" : ""} ${isDashboard(item.media_content_id) ? "page" : ""}" draggable="true" data-item="${item.id}">
+          ${isDashboard(item.media_content_id)
+            ? `<div class="page-tile"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon><span>${esc(dashboardPath(item.media_content_id))}</span></div>`
+            : `<img data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">`}
           <span class="badge">${index + 1}</span>
           ${item.id === currentId ? `<span class="live"><ha-icon icon="mdi:monitor-eye"></ha-icon></span>` : ""}
           <div class="tile-bar">
             <span class="tile-title" title="${esc(item.title)}">${esc(item.title)}</span>
             <button class="mini" title="Show now" data-action="show-item" data-item="${item.id}"><ha-icon icon="mdi:monitor-arrow-down"></ha-icon></button>
-            <button class="mini" title="Image settings" data-action="edit-item" data-item="${item.id}"><ha-icon icon="mdi:tune-variant"></ha-icon></button>
+            <button class="mini" title="${isDashboard(item.media_content_id) ? "Page settings" : "Image settings"}" data-action="edit-item" data-item="${item.id}"><ha-icon icon="mdi:tune-variant"></ha-icon></button>
           </div>
         </div>`)
       .join("");
@@ -451,13 +463,14 @@ class OpenDisplayGalleryCard extends HTMLElement {
       <div class="row">
         <button class="btn primary" data-action="upload"><ha-icon icon="mdi:upload"></ha-icon>Upload</button>
         <button class="btn" data-action="browse"><ha-icon icon="mdi:folder-multiple-image"></ha-icon>Media library</button>
+        <button class="btn" data-action="add-page"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon>Dashboard page</button>
         ${!isActive ? `<button class="btn" data-action="activate" data-playlist="${playlist.id}"><ha-icon icon="mdi:play"></ha-icon>Show this playlist</button>` : ""}
         <input type="file" accept="image/*" multiple hidden class="file-input">
       </div>
       ${this._uploading ? `<div class="status uploading"><div class="spinner small"></div>Uploading ${this._uploading} image${this._uploading > 1 ? "s" : ""}…</div>` : ""}
       ${playlist.items.length
         ? `<div class="grid" data-playlist="${playlist.id}">${items}</div><div class="hint">Drag images to reorder. Drop files here to upload.</div>`
-        : `<div class="drop-empty" data-playlist="${playlist.id}"><ha-icon icon="mdi:image-plus"></ha-icon><div>This playlist is empty.</div><small>Upload images, drop files here, or add from the media library.</small></div>`}`;
+        : `<div class="drop-empty" data-playlist="${playlist.id}"><ha-icon icon="mdi:image-plus"></ha-icon><div>This playlist is empty.</div><small>Upload images, drop files here, add from the media library, or add dashboard pages.</small></div>`}`;
   }
 
   _intervalOptions(selected) {
@@ -670,6 +683,9 @@ class OpenDisplayGalleryCard extends HTMLElement {
       case "browse":
         this._openBrowser(this._editPlaylist.id);
         break;
+      case "add-page":
+        this._openPageDialog(this._editPlaylist.id);
+        break;
       case "new-playlist": {
         const name = await this._prompt("New playlist", "Name", "");
         if (!name) return;
@@ -823,6 +839,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
     let content = "";
     if (d.type === "browse") content = this._browserHtml(d);
     else if (d.type === "image") content = this._imageDialogHtml(d);
+    else if (d.type === "page") content = this._pageDialogHtml(d);
     else if (d.type === "prompt") content = `
         <h2>${esc(d.title)}</h2>
         <label class="field"><span>${esc(d.label)}</span><input type="text" class="prompt-input" value="${esc(d.value)}"></label>
@@ -836,6 +853,19 @@ class OpenDisplayGalleryCard extends HTMLElement {
       host.dataset.bound = "1";
       host.addEventListener("click", (ev) => this._onDialogClick(ev));
       host.addEventListener("change", (ev) => this._onDialogChange(ev));
+      host.addEventListener("input", (ev) => {
+        const key = ev.target.dataset?.dlgInput;
+        const d = this._dialog;
+        if (!key || !d) return;
+        d[key] = ev.target.value;
+        if (key === "path") {
+          // Update the buttons without re-rendering (keeps the cursor in place).
+          const ok = !!ev.target.value.trim();
+          host.querySelectorAll('[data-dlg="page-add"], [data-dlg="page-preview"]').forEach((b) => (b.disabled = !ok));
+          const title = host.querySelector('[data-dlg-input="title"]');
+          if (title) title.placeholder = ev.target.value.trim();
+        }
+      });
       host.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") this._closeDialog(null);
         if (ev.key === "Enter" && this._dialog?.type === "prompt") this._closeDialog(host.querySelector(".prompt-input").value.trim());
@@ -944,6 +974,91 @@ class OpenDisplayGalleryCard extends HTMLElement {
       </div>`;
   }
 
+  // Dashboard pages --------------------------------------------------------
+
+  async _openPageDialog(playlistId) {
+    const kindle = this._state.renderer?.type === "kindle";
+    this._dialog = { type: "page", playlistId, kindle, dashboards: null, views: null, dashboard: "", view: "", path: kindle ? "1" : "", title: "", loading: !kindle };
+    this._renderDialog();
+    if (kindle) return;
+    const d = this._dialog;
+    try {
+      const list = await this._hass.callWS({ type: "lovelace/dashboards/list" });
+      d.dashboards = [{ url_path: "lovelace", title: "Overview" }, ...list.filter((x) => x.mode !== "yaml" || x.url_path)];
+    } catch (err) {
+      d.dashboards = [{ url_path: "lovelace", title: "Overview" }];
+    }
+    d.loading = false;
+    if (this._dialog === d) await this._pickDashboard(d.dashboards[0].url_path);
+  }
+
+  async _pickDashboard(urlPath) {
+    const d = this._dialog;
+    d.dashboard = urlPath;
+    d.views = null;
+    d.loadingViews = true;
+    this._renderDialog();
+    try {
+      const config = await this._hass.callWS({ type: "lovelace/config", url_path: urlPath === "lovelace" ? null : urlPath });
+      d.views = (config.views || []).map((v, i) => ({ path: v.path || String(i), title: v.title || v.path || `View ${i + 1}` }));
+    } catch (err) {
+      d.views = [];
+    }
+    d.loadingViews = false;
+    if (this._dialog !== d) return;
+    this._pickView(d.views[0]?.path ?? "");
+  }
+
+  _pickView(viewPath) {
+    const d = this._dialog;
+    d.view = viewPath;
+    d.path = viewPath === "" ? d.dashboard : `${d.dashboard}/${viewPath}`;
+    const dash = d.dashboards?.find((x) => x.url_path === d.dashboard);
+    const view = d.views?.find((v) => v.path === viewPath);
+    d.title = [dash?.title, view && d.views.length > 1 ? view.title : null].filter(Boolean).join(" – ");
+    this._renderDialog();
+  }
+
+  _pageDialogHtml(d) {
+    const screen = this._screen;
+    const playlist = this._playlist(d.playlistId);
+    const path = String(d.path || "").trim().replace(/^https?:\/\/[^/]+/, "").replace(/^\/+/, "");
+    const aspect = screen?.width && screen?.height
+      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
+      : "5 / 3";
+    const preview = path && screen && d.previewPath === path
+      ? `<div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(this._previewUrl(screen.device_id, DASHBOARD_PREFIX + path, { mount_rotation: screen.settings.rotation, t: d.previewAt }))}" alt=""></div></div>
+         <p class="hint center">Rendering takes a few seconds.</p>`
+      : `<div class="row center"><button class="btn" data-dlg="page-preview" ${path && screen ? "" : "disabled"}><ha-icon icon="mdi:eye-outline"></ha-icon>Preview on ${esc(screen?.name || "screen")}</button></div>`;
+    let picker;
+    if (d.kindle) {
+      picker = `
+        <p class="sub">Your renderer is the Kindle Screensaver app: choose one of the numbered pages set up in its settings (1 is <code>HA_SCREENSHOT_URL</code>, 2 is <code>HA_SCREENSHOT_URL_2</code>…).</p>
+        <label class="field"><span>Page number</span><input type="number" min="1" step="1" data-dlg-input="path" value="${esc(d.path)}"></label>`;
+    } else if (d.loading) {
+      picker = `<div class="empty"><div class="spinner"></div></div>`;
+    } else {
+      picker = `
+        <div class="row wrap">
+          <label class="field grow"><span>Dashboard</span>
+            <select data-dlg="page-dashboard">${(d.dashboards || []).map((x) => `<option value="${esc(x.url_path)}" ${x.url_path === d.dashboard ? "selected" : ""}>${esc(x.title || x.url_path)}</option>`).join("")}</select></label>
+          <label class="field grow"><span>View</span>
+            <select data-dlg="page-view" ${d.loadingViews || !d.views?.length ? "disabled" : ""}>${d.loadingViews ? "<option>Loading…</option>" : (d.views || []).map((v) => `<option value="${esc(v.path)}" ${v.path === d.view ? "selected" : ""}>${esc(v.title)}</option>`).join("") || "<option>No views (type the page below)</option>"}</select></label>
+        </div>
+        <label class="field"><span>Page (as in the address bar; add <code>?kiosk</code> etc. if you use Kiosk Mode)</span><input type="text" data-dlg-input="path" value="${esc(d.path)}" placeholder="lovelace/0"></label>`;
+    }
+    return `
+      <h2>Add dashboard page</h2>
+      ${picker}
+      <label class="field"><span>Title</span><input type="text" data-dlg-input="title" value="${esc(d.title)}" placeholder="${esc(path)}"></label>
+      ${preview}
+      <div class="dialog-actions">
+        <span class="grow sub">Adding to <b>${esc(playlist?.name)}</b></span>
+        <button class="btn" data-dlg="cancel">Cancel</button>
+        <button class="btn primary" data-dlg="page-add" ${path ? "" : "disabled"}>Add page</button>
+      </div>`;
+  }
+
   // Image settings ----------------------------------------------------------
 
   _openImageDialog(playlistId, itemId) {
@@ -969,26 +1084,32 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const aspect = screen.width && screen.height
       ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
       : "5 / 3";
+    const page = isDashboard(d.item.media_content_id);
     return `
       <h2>${esc(d.item.title)}</h2>
-      <div class="preview-pair">
+      ${page
+        ? `<p class="sub">Dashboard page <code>${esc(dashboardPath(d.item.media_content_id))}</code>, rendered fresh each time it's shown.</p>
+           <div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(previewSrc)}" alt=""></div></div>`
+        : `<div class="preview-pair">
         <figure><div class="frame original"><img data-src="${esc(this._thumbUrl(d.item.media_content_id, 768))}" alt=""></div><figcaption>Original</figcaption></figure>
         <figure><div class="frame" style="aspect-ratio:${aspect}"><img data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
       </div>
       <div class="field"><span>Fit</span><div class="seg">${opts.fit_modes
         .map((f) => `<button class="${d.fit === f ? "on" : ""}" data-dlg="fit" data-value="${f}">${FIT_LABELS[f] || f}</button>`)
-        .join("")}</div></div>
+        .join("")}</div></div>`}
       <div class="row wrap">
         <div class="field"><span>Rotate image</span><div class="seg">${opts.rotations
           .map((r) => `<button class="${Number(d.rotation) === r ? "on" : ""}" data-dlg="rotation" data-value="${r}">${r}°</button>`)
           .join("")}</div></div>
         <label class="field grow"><span>Dithering</span>
           <select data-dlg="dither">
-            <option value="" ${!d.dither_mode ? "selected" : ""}>Screen default (${DITHER_LABELS[screen.settings.dither_mode] || screen.settings.dither_mode})</option>
+            <option value="" ${!d.dither_mode ? "selected" : ""}>${page ? "Page default (None: keeps text sharp)" : `Screen default (${DITHER_LABELS[screen.settings.dither_mode] || screen.settings.dither_mode})`}</option>
             ${opts.dither_modes.map((m) => `<option value="${m}" ${d.dither_mode === m ? "selected" : ""}>${DITHER_LABELS[m] || m}</option>`).join("")}
           </select></label>
       </div>
-      <p class="hint">Fit, rotation and dithering are saved for this image, everywhere it is used.</p>
+      <p class="hint">${page
+        ? "Rotation and dithering are saved for this page. The page is rendered at the screen's size, so it always fills it."
+        : "Fit, rotation and dithering are saved for this image, everywhere it is used."}</p>
       <div class="dialog-actions">
         <button class="icon-btn" title="Move earlier" data-dlg="move" data-delta="-1" ${index <= 0 ? "disabled" : ""}><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <button class="icon-btn" title="Move later" data-dlg="move" data-delta="1" ${index >= playlist.items.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:arrow-right"></ha-icon></button>
@@ -1051,6 +1172,22 @@ class OpenDisplayGalleryCard extends HTMLElement {
       }
       return;
     }
+    if (d.type === "page") {
+      const path = String(d.path || "").trim().replace(/^https?:\/\/[^/]+/, "").replace(/^\/+/, "");
+      if (action === "page-preview") {
+        d.previewPath = path;
+        d.previewAt = Date.now();
+        this._renderDialog();
+      } else if (action === "page-add" && path) {
+        this._closeDialog(null);
+        await this._ws("playlist/add_items", {
+          playlist_id: d.playlistId,
+          items: [{ media_content_id: DASHBOARD_PREFIX + path, media_content_type: "dashboard", title: d.title || path }],
+        });
+        this._toast(`Added ${d.title || path}`);
+      }
+      return;
+    }
     if (d.type === "image") {
       if (action === "fit") await this._saveImageSettings({ fit: el.dataset.value });
       else if (action === "rotation") await this._saveImageSettings({ rotation: Number(el.dataset.value) });
@@ -1074,6 +1211,11 @@ class OpenDisplayGalleryCard extends HTMLElement {
 
   async _onDialogChange(ev) {
     const d = this._dialog;
+    if (d?.type === "page") {
+      if (ev.target.dataset.dlg === "page-dashboard") await this._pickDashboard(ev.target.value);
+      else if (ev.target.dataset.dlg === "page-view") this._pickView(ev.target.value);
+      return;
+    }
     if (d?.type === "image" && ev.target.dataset.dlg === "dither") {
       await this._saveImageSettings({ dither_mode: ev.target.value || null });
     }
@@ -1143,6 +1285,7 @@ const STYLES = `
   .frame img { width: 100%; height: 100%; object-fit: contain; display: block; opacity: 0; transition: opacity .3s; }
   .frame img.loaded { opacity: 1; }
   .frame.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.45) 50%, transparent 70%); background-size: 200% 100%; animation: sweep 1.6s linear infinite; }
+  .frame.loading-img:not(:has(img.loaded))::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.45) 50%, transparent 70%); background-size: 200% 100%; animation: sweep 1.6s linear infinite; }
   .frame.original { border-width: 0; background: var(--secondary-background-color); box-shadow: none; aspect-ratio: 4/3; }
   .frame.original img { image-rendering: auto; }
   @keyframes sweep { from { background-position: 200% 0; } to { background-position: -200% 0; } }
@@ -1162,7 +1305,7 @@ const STYLES = `
 
   .field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; color: var(--secondary-text-color); min-width: 0; }
   .field > span { display: flex; gap: 6px; align-items: center; }
-  select, input[type=text], input[type=time] { font: inherit; font-size: 1rem; color: var(--primary-text-color); background: var(--card-background-color, var(--secondary-background-color)); border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+  select, input[type=text], input[type=time], input[type=number] { font: inherit; font-size: 1rem; color: var(--primary-text-color); background: var(--card-background-color, var(--secondary-background-color)); border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; min-width: 0; }
   select:focus, input:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; }
   input[type=range] { flex: 1; accent-color: var(--primary-color); }
   .row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
@@ -1182,6 +1325,7 @@ const STYLES = `
   .pill { white-space: nowrap; font-style: normal; font-size: .7rem; padding: 1px 8px; border-radius: 10px; background: var(--primary-color); color: var(--text-primary-color, #fff); }
   .hint { font-size: .85rem; color: var(--secondary-text-color); margin: 0; }
   .sub { font-size: .85rem; color: var(--secondary-text-color); }
+  code { font-family: var(--code-font-family, monospace); font-size: .85em; background: var(--secondary-background-color); padding: 1px 4px; border-radius: 4px; }
 
   .status { display: flex; align-items: center; gap: 8px; font-size: .9rem; padding: 8px 12px; border-radius: 8px; }
   .status.uploading { background: rgba(var(--rgb-primary-color, 3,169,244), .1); color: var(--primary-color); }
@@ -1263,6 +1407,11 @@ const STYLES = `
   .tile.pick.selected { border-color: var(--primary-color); }
   .check { position: absolute; top: 4px; right: 4px; color: #fff; filter: drop-shadow(0 0 2px rgba(0,0,0,.8)); }
   .tile.pick.selected .check { color: var(--primary-color); filter: none; background: #fff; border-radius: 50%; display: flex; }
+  .page-tile { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px 8px 34px; box-sizing: border-box; color: var(--primary-color); background: linear-gradient(135deg, rgba(var(--rgb-primary-color, 3,169,244), .08), rgba(var(--rgb-primary-color, 3,169,244), .18)); }
+  .page-tile ha-icon { --mdc-icon-size: 40px; }
+  .page-tile span { font-size: 11px; color: var(--secondary-text-color); word-break: break-all; text-align: center; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+  .row.center, .hint.center { justify-content: center; text-align: center; }
+  .dialog.page input[type="text"], .dialog.page input[type="number"] { width: 100%; box-sizing: border-box; }
   .preview-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: center; }
   @media (max-width: 600px) { .preview-pair { grid-template-columns: 1fr; } }
   figure { margin: 0; display: flex; flex-direction: column; gap: 4px; align-items: center; }

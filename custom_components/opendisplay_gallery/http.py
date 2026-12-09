@@ -12,6 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import API_BASE, DOMAIN, FIT_MODES, MAX_UPLOAD_BYTES
 from .manager import GalleryManager
+from .renderer import is_dashboard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ class ThumbnailView(HomeAssistantView):
         return web.Response(
             body=data,
             content_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers={"Cache-Control": f"private, max-age={60 if is_dashboard(media_id) else 86400}"},
         )
 
 
@@ -158,5 +159,5 @@ class PreviewView(HomeAssistantView):
         return web.Response(
             body=data,
             content_type="image/png",
-            headers={"Cache-Control": "private, max-age=3600"},
+            headers={"Cache-Control": f"private, max-age={60 if is_dashboard(media_id) else 3600}"},
         )

@@ -9,6 +9,7 @@ import io
 import logging
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib.parse import unquote
 import uuid
@@ -26,7 +27,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import get_url
 
 from .compat import device_entry_ids
-from .const import ALLOWED_UPLOAD_EXTENSIONS, OPENDISPLAY_DOMAIN
+from .const import (
+    ALLOWED_UPLOAD_EXTENSIONS,
+    DASHBOARD_CACHE_SECONDS,
+    DASHBOARD_RENDER_FOLDER,
+    OPENDISPLAY_DOMAIN,
+)
+from .renderer import DashboardRenderer, dashboard_path, is_dashboard
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +41,7 @@ THUMB_CACHE_SIZE = 400
 PREVIEW_CACHE_SIZE = 40
 SOURCE_CACHE_SIZE = 8
 MAX_WORKING_SIZE = 2400
+DEFAULT_RENDER_SIZE = (800, 480)
 
 # Fallback palettes used for previews when the library can't be used.
 _SCHEME_COLORS: dict[str, list[tuple[int, int, int]]] = {
@@ -85,10 +93,16 @@ class ScreenInfo:
 class MediaHelper:
     """Image utilities shared by the manager, HTTP views and entities."""
 
-    def __init__(self, hass: HomeAssistant, upload_folder: str) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        upload_folder: str,
+        renderer: DashboardRenderer | None = None,
+    ) -> None:
         """Initialise."""
         self.hass = hass
         self.upload_folder = upload_folder
+        self.renderer = renderer
         self._thumbs = _LRU(THUMB_CACHE_SIZE)
         self._previews = _LRU(PREVIEW_CACHE_SIZE)
         self._sources = _LRU(SOURCE_CACHE_SIZE)
@@ -126,14 +140,37 @@ class MediaHelper:
 
     # ------------------------------------------------------------- loading
 
-    async def async_load(self, media_content_id: str) -> Image.Image:
-        """Load an image from any media source (cached briefly)."""
-        if (cached := self._sources.get(media_content_id)) is not None:
+    async def async_load(
+        self, media_content_id: str, size: tuple[int, int] | None = None
+    ) -> Image.Image:
+        """Load an image from any media source (cached briefly).
+
+        Dashboard pages are rendered at ``size`` (the screen's frame) and cached
+        for a couple of minutes only, as their content changes.
+        """
+        key: Any = media_content_id
+        if is_dashboard(media_content_id):
+            size = size or DEFAULT_RENDER_SIZE
+            key = (media_content_id, size, cache_bucket(media_content_id))
+        if (cached := self._sources.get(key)) is not None:
             return cached.copy()
-        data = await self._async_fetch_bytes(media_content_id)
+        if is_dashboard(media_content_id):
+            data = await self.async_render_dashboard(media_content_id, size)
+        else:
+            data = await self._async_fetch_bytes(media_content_id)
         image = await self.hass.async_add_executor_job(_open_limited, data)
-        self._sources.put(media_content_id, image)
+        self._sources.put(key, image)
         return image.copy()
+
+    async def async_render_dashboard(
+        self, media_content_id: str, size: tuple[int, int]
+    ) -> bytes:
+        """Render a dashboard page with the configured renderer app."""
+        if self.renderer is None:
+            raise HomeAssistantError("No dashboard renderer is set up")
+        return await self.renderer.async_render(
+            dashboard_path(media_content_id), size[0], size[1]
+        )
 
     async def _async_fetch_bytes(self, media_content_id: str) -> bytes:
         hass = self.hass
@@ -169,7 +206,7 @@ class MediaHelper:
 
     async def async_thumbnail(self, media_content_id: str, size: int) -> bytes:
         """Return a JPEG thumbnail."""
-        key = (media_content_id, size)
+        key = (media_content_id, size, cache_bucket(media_content_id))
         if (cached := self._thumbs.get(key)) is not None:
             return cached
         image = await self.async_load(media_content_id)
@@ -209,10 +246,13 @@ class MediaHelper:
             info.width,
             info.height,
             info.color_scheme,
+            cache_bucket(media_content_id),
         )
         if (cached := self._previews.get(key)) is not None:
             return cached
-        image = await self.async_load(media_content_id)
+        image = await self.async_load(
+            media_content_id, render_size(info, rotation, mount_rotation)
+        )
         data = await self.hass.async_add_executor_job(
             _render_preview,
             image,
@@ -227,12 +267,43 @@ class MediaHelper:
         return data
 
     def invalidate(self, media_content_id: str | None = None) -> None:
-        """Drop cached previews (e.g. after a settings change)."""
+        """Drop cached previews (e.g. after a settings change or a new render)."""
         if media_content_id is None:
             self._previews.clear()
             return
         for key in [k for k in self._previews if k[1] == media_content_id]:
             del self._previews[key]
+        for key in [k for k in self._thumbs if k[0] == media_content_id]:
+            del self._thumbs[key]
+        self._sources.pop(media_content_id, None)
+
+    async def async_save_render(self, device_id: str, data: bytes) -> str:
+        """Save a rendered dashboard page for a screen; return its media id.
+
+        It goes in a hidden folder of the media library, which the media browser
+        doesn't list, so the official upload action can read it like any image.
+        """
+        key, folder = self.upload_target()
+        folder = folder / DASHBOARD_RENDER_FOLDER
+        name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', device_id)}.png"
+
+        def _write() -> None:
+            image = _open_image(data)
+            folder.mkdir(parents=True, exist_ok=True)
+            out = io.BytesIO()
+            image.convert("RGB").save(out, "PNG")
+            (folder / name).write_bytes(out.getvalue())
+
+        try:
+            await self.hass.async_add_executor_job(_write)
+        except (UnidentifiedImageError, OSError) as err:
+            raise HomeAssistantError(f"The dashboard renderer did not return an image: {err}") from err
+        media_id = (
+            f"media-source://media_source/{key}/{self.upload_folder}/"
+            f"{DASHBOARD_RENDER_FOLDER}/{name}"
+        )
+        self.invalidate(media_id)
+        return media_id
 
     # -------------------------------------------------------------- uploads
 
@@ -275,6 +346,27 @@ class MediaHelper:
 
 
 # ---------------------------------------------------------------- helpers
+
+
+def cache_bucket(media_content_id: str) -> int:
+    """Time slot used in cache keys: dashboard pages go stale, images don't."""
+    if is_dashboard(media_content_id):
+        return int(time.monotonic() // DASHBOARD_CACHE_SECONDS)
+    return 0
+
+
+def render_size(info: ScreenInfo, rotation: int, mount_rotation: int) -> tuple[int, int]:
+    """Size to render a dashboard page so it exactly fills the screen.
+
+    That's the screen as hung (mounting rotation applied), turned once more if
+    the page itself is rotated.
+    """
+    width, height = info.width or DEFAULT_RENDER_SIZE[0], info.height or DEFAULT_RENDER_SIZE[1]
+    if mount_rotation % 180 == 90:
+        width, height = height, width
+    if (rotation - mount_rotation) % 180 == 90:
+        width, height = height, width
+    return width, height
 
 
 def _safe_filename(filename: str) -> str:

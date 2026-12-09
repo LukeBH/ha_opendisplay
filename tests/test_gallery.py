@@ -314,7 +314,7 @@ async def test_delete_playlist_clears_screen(hass: HomeAssistant, gallery, scree
     state = await _first_state(hass_ws_client, hass)
     await call("playlist/delete", playlist_id=state["playlists"][0]["id"])
     state = await _first_state(hass_ws_client, hass)
-    assert state["playlists"] == []
+    assert [p["name"] for p in state["playlists"]] == ["Dashboard"]
     assert state["screens"][0]["playlist_id"] is None
     assert hass.states.get("select.kitchen_display_gallery_now_showing_playlist").state == "unknown"
 
