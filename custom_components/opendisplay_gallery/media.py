@@ -15,7 +15,7 @@ from urllib.parse import unquote
 import uuid
 
 import aiohttp
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
 
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.components.media_source import async_resolve_media
@@ -27,11 +27,18 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import get_url
 
 from .compat import device_entry_ids
+from .ai import is_ai
 from .const import (
+    ADJUST_KEYS,
+    ADJUST_RANGE,
+    AI_FOLDER,
+    AI_SOURCE_MAX,
+    AI_WORK_FOLDER,
     ALLOWED_UPLOAD_EXTENSIONS,
     DASHBOARD_CACHE_SECONDS,
     DASHBOARD_RENDER_FOLDER,
     OPENDISPLAY_DOMAIN,
+    PREPARED_FOLDER,
 )
 from .renderer import DashboardRenderer, dashboard_path, is_dashboard
 
@@ -156,6 +163,9 @@ class MediaHelper:
             return cached.copy()
         if is_dashboard(media_content_id):
             data = await self.async_render_dashboard(media_content_id, size)
+        elif is_ai(media_content_id):
+            # An AI prompt item: its most recent image.
+            data = await self._async_fetch_bytes(self.ai_latest_id(media_content_id))
         else:
             data = await self._async_fetch_bytes(media_content_id)
         image = await self.hass.async_add_executor_job(_open_limited, data)
@@ -188,7 +198,10 @@ class MediaHelper:
 
         media = await async_resolve_media(hass, media_content_id, None)
         if getattr(media, "path", None) is not None:
-            return await hass.async_add_executor_job(Path(media.path).read_bytes)
+            try:
+                return await hass.async_add_executor_job(Path(media.path).read_bytes)
+            except FileNotFoundError as err:
+                raise HomeAssistantError(f"Image not found: {media_content_id}") from err
         url = media.url
         if not url.startswith(("http://", "https://")):
             url = get_url(hass) + async_sign_path(
@@ -226,6 +239,7 @@ class MediaHelper:
         dither_mode: str,
         tone_compression: float | None = None,
         mount_rotation: int = 0,
+        adjust: dict[str, Any] | None = None,
     ) -> bytes:
         """Return a PNG showing how the image will look on the screen.
 
@@ -247,6 +261,7 @@ class MediaHelper:
             info.height,
             info.color_scheme,
             cache_bucket(media_content_id),
+            adjust_key(adjust),
         )
         if (cached := self._previews.get(key)) is not None:
             return cached
@@ -255,7 +270,7 @@ class MediaHelper:
         )
         data = await self.hass.async_add_executor_job(
             _render_preview,
-            image,
+            apply_adjustments(image, adjust),
             info,
             fit,
             rotation,
@@ -275,35 +290,109 @@ class MediaHelper:
             del self._previews[key]
         for key in [k for k in self._thumbs if k[0] == media_content_id]:
             del self._thumbs[key]
-        self._sources.pop(media_content_id, None)
+        for key in [k for k in self._sources if k == media_content_id or (isinstance(k, tuple) and k[0] == media_content_id)]:
+            del self._sources[key]
 
-    async def async_save_render(self, device_id: str, data: bytes) -> str:
-        """Save a rendered dashboard page for a screen; return its media id.
+    async def _async_save_image(
+        self,
+        subfolder: str,
+        name: str,
+        image_or_data: Image.Image | bytes,
+        *,
+        fmt: str = "PNG",
+        max_size: int | None = None,
+        unique: bool = False,
+        error: str = "Not a valid image",
+    ) -> str:
+        """Save an image in the media library (under the upload folder); return its media id.
 
-        It goes in a hidden folder of the media library, which the media browser
-        doesn't list, so the official upload action can read it like any image.
+        Hidden subfolders (starting with ".") aren't listed by the media browser,
+        but the official upload action reads them like any image.
         """
         key, folder = self.upload_target()
-        folder = folder / DASHBOARD_RENDER_FOLDER
-        name = f"{re.sub(r'[^A-Za-z0-9_-]+', '_', device_id)}.png"
+        folder = folder / subfolder
 
-        def _write() -> None:
-            image = _open_image(data)
+        def _write() -> str:
+            image = image_or_data if isinstance(image_or_data, Image.Image) else _open_image(image_or_data)
+            image = _flatten(image)
+            if max_size and max(image.size) > max_size:
+                image.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
             folder.mkdir(parents=True, exist_ok=True)
+            target = folder / name
+            if unique and target.exists():
+                stem, dot, ext = name.rpartition(".")
+                target = folder / f"{stem}-{uuid.uuid4().hex[:6]}{dot}{ext}"
             out = io.BytesIO()
-            image.convert("RGB").save(out, "PNG")
-            (folder / name).write_bytes(out.getvalue())
+            image.save(out, fmt, **({"quality": 92} if fmt == "JPEG" else {}))
+            target.write_bytes(out.getvalue())
+            return target.name
 
         try:
-            await self.hass.async_add_executor_job(_write)
+            saved = await self.hass.async_add_executor_job(_write)
         except (UnidentifiedImageError, OSError) as err:
-            raise HomeAssistantError(f"The dashboard renderer did not return an image: {err}") from err
-        media_id = (
-            f"media-source://media_source/{key}/{self.upload_folder}/"
-            f"{DASHBOARD_RENDER_FOLDER}/{name}"
-        )
+            raise HomeAssistantError(f"{error}: {err}") from err
+        media_id = f"media-source://media_source/{key}/{self.upload_folder}/{subfolder}/{saved}"
         self.invalidate(media_id)
         return media_id
+
+    async def async_save_render(self, device_id: str, data: bytes) -> str:
+        """Save a rendered dashboard page for a screen; return its media id."""
+        return await self._async_save_image(
+            DASHBOARD_RENDER_FOLDER,
+            f"{_slug(device_id)}.png",
+            data,
+            error="The dashboard renderer did not return an image",
+        )
+
+    async def async_save_adjusted(
+        self, device_id: str, media_content_id: str, adjust: dict[str, Any]
+    ) -> str:
+        """Save a screen's photo with its adjustments applied; return its media id."""
+        image = await self.async_load(media_content_id)
+        image = await self.hass.async_add_executor_job(apply_adjustments, image, adjust)
+        return await self._async_save_image(PREPARED_FOLDER, f"{_slug(device_id)}.png", image)
+
+    # ------------------------------------------------------------------- AI
+
+    def ai_latest_id(self, media_content_id: str) -> str:
+        """Media id of the latest image of an AI prompt item."""
+        key, _ = self.upload_target()
+        name = _slug(media_content_id.rsplit("/", 1)[-1])
+        return f"media-source://media_source/{key}/{self.upload_folder}/{AI_WORK_FOLDER}/{name}.png"
+
+    async def async_save_ai_latest(self, media_content_id: str, data: bytes) -> str:
+        """Keep the newest image of an AI prompt item; return its media id."""
+        name = _slug(media_content_id.rsplit("/", 1)[-1])
+        saved = await self._async_save_image(
+            AI_WORK_FOLDER, f"{name}.png", data, error="The AI did not return an image"
+        )
+        self.invalidate(media_content_id)
+        return saved
+
+    async def async_save_generated(
+        self, title: str, data: bytes | Image.Image
+    ) -> dict[str, str]:
+        """Save a generated image in the visible AI folder; return a playlist item."""
+        stem = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_")[:50] or "ai_image"
+        media_id = await self._async_save_image(
+            AI_FOLDER, f"{stem}.png", data, unique=True, error="The AI did not return an image"
+        )
+        return {
+            "media_content_id": media_id,
+            "media_content_type": "image/png",
+            "title": title[:80] or "AI image",
+        }
+
+    async def async_ai_source(self, media_content_id: str) -> str:
+        """A local copy of a photo the AI can read as an attachment.
+
+        AI Task only reads local files, so camera snapshots, remote media and
+        large photos are saved (scaled down) to a hidden folder first.
+        """
+        image = await self.async_load(media_content_id)
+        return await self._async_save_image(
+            AI_WORK_FOLDER, "restyle_source.jpg", image, fmt="JPEG", max_size=AI_SOURCE_MAX
+        )
 
     # -------------------------------------------------------------- uploads
 
@@ -369,6 +458,72 @@ def render_size(info: ScreenInfo, rotation: int, mount_rotation: int) -> tuple[i
     return width, height
 
 
+def _slug(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", value)
+
+
+def _clamp(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return max(ADJUST_RANGE[0], min(ADJUST_RANGE[1], number))
+
+
+def normalize_adjust(settings: dict[str, Any] | None) -> dict[str, Any]:
+    """The photo adjustments in a settings dict (defaults filled in)."""
+    settings = settings or {}
+    return {
+        "auto_levels": bool(settings.get("auto_levels")),
+        **{k: _clamp(settings.get(k, 1.0)) for k in ADJUST_KEYS},
+    }
+
+
+def has_adjustments(adjust: dict[str, Any] | None) -> bool:
+    """True when any adjustment changes the photo."""
+    adjust = normalize_adjust(adjust)
+    return adjust["auto_levels"] or any(abs(adjust[k] - 1.0) > 0.005 for k in ADJUST_KEYS)
+
+
+def adjust_key(adjust: dict[str, Any] | None) -> tuple:
+    """Hashable form of the adjustments for cache keys."""
+    if not has_adjustments(adjust):
+        return ()
+    adjust = normalize_adjust(adjust)
+    return (adjust["auto_levels"], *(round(adjust[k], 3) for k in ADJUST_KEYS))
+
+
+def apply_adjustments(image: Image.Image, adjust: dict[str, Any] | None) -> Image.Image:
+    """Tune a photo: auto levels, brightness, contrast, saturation, sharpness."""
+    if not has_adjustments(adjust):
+        return image
+    adjust = normalize_adjust(adjust)
+    image = _flatten(image)
+    if adjust["auto_levels"]:
+        # Stretch the tones to the full range (ignoring the extreme 1%), keeping
+        # the colours' balance: lifts dull or hazy photos.
+        image = ImageOps.autocontrast(image, cutoff=1, preserve_tone=True)
+    for key, enhancer in (
+        ("brightness", ImageEnhance.Brightness),
+        ("contrast", ImageEnhance.Contrast),
+        ("saturation", ImageEnhance.Color),
+        ("sharpness", ImageEnhance.Sharpness),
+    ):
+        if abs(adjust[key] - 1.0) > 0.005:
+            image = enhancer(image).enhance(adjust[key])
+    return image
+
+
+def _flatten(image: Image.Image) -> Image.Image:
+    """RGB image, transparency on white."""
+    if image.mode in ("RGBA", "P", "LA", "PA"):
+        rgba = image.convert("RGBA")
+        background = Image.new("RGB", image.size, "white")
+        background.paste(rgba, mask=rgba)
+        return background
+    return image.convert("RGB")
+
+
 def _safe_filename(filename: str) -> str:
     name = Path(unquote(filename or "image")).name
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "image"
@@ -396,10 +551,7 @@ def _open_limited(data: bytes) -> Image.Image:
 
 def _thumbnail(image: Image.Image, size: int) -> bytes:
     image.thumbnail((size, size), Image.Resampling.LANCZOS)
-    if image.mode in ("RGBA", "P", "LA"):
-        background = Image.new("RGB", image.size, "white")
-        background.paste(image.convert("RGBA"), mask=image.convert("RGBA"))
-        image = background
+    image = _flatten(image)
     out = io.BytesIO()
     image.convert("RGB").save(out, "JPEG", quality=82)
     return out.getvalue()

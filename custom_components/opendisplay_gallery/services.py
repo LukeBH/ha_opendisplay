@@ -10,6 +10,8 @@ from homeassistant.helpers import config_validation as cv
 
 from .compat import vol
 from .const import (
+    ADJUST_KEYS,
+    ADJUST_RANGE,
     ATTR_ENABLED,
     ATTR_FIT,
     ATTR_IMAGE,
@@ -21,6 +23,7 @@ from .const import (
     ATTR_TITLE,
     DASHBOARD_CONTENT_TYPE,
     DOMAIN,
+    EPAPER_PRESET,
     FIT_MODES,
     ROTATIONS,
 )
@@ -82,6 +85,41 @@ SCHEMA_SHOW_DASHBOARD = vol.Schema(
         vol.Required(ATTR_DEVICE_ID): DEVICES,
         vol.Required(ATTR_PATH): cv.string,
         vol.Optional(ATTR_PAUSE, default=False): cv.boolean,
+    }
+)
+ATTR_PROMPT = "prompt"
+ATTR_AI_ENTITY = "ai_entity_id"
+ATTR_EPAPER = "optimise_for_epaper"
+ATTR_PRESET = "preset"
+
+SCHEMA_GENERATE = vol.Schema(
+    {
+        vol.Required(ATTR_PROMPT): cv.string,
+        vol.Optional(ATTR_AI_ENTITY): cv.entity_id,
+        vol.Optional(ATTR_DEVICE_ID): cv.string,
+        vol.Optional("restyle_image"): IMAGE,
+        vol.Optional(ATTR_PLAYLIST): cv.string,
+        vol.Optional(ATTR_SHOW_NOW, default=False): cv.boolean,
+        vol.Optional(ATTR_EPAPER, default=True): cv.boolean,
+        vol.Optional(ATTR_TITLE): cv.string,
+    }
+)
+SCHEMA_ADD_AI_PROMPT = vol.Schema(
+    {
+        vol.Required(ATTR_PLAYLIST): cv.string,
+        vol.Required(ATTR_PROMPT): cv.string,
+        vol.Optional(ATTR_TITLE): cv.string,
+        vol.Optional(ATTR_AI_ENTITY): cv.entity_id,
+        vol.Optional(ATTR_EPAPER, default=True): cv.boolean,
+    }
+)
+ADJUST_VALUE = vol.All(vol.Coerce(float), vol.Range(min=ADJUST_RANGE[0], max=ADJUST_RANGE[1]))
+SCHEMA_ADJUST = vol.Schema(
+    {
+        vol.Required(ATTR_IMAGE): IMAGE,
+        vol.Optional(ATTR_PRESET): vol.In(["epaper", "none"]),
+        vol.Optional("auto_levels"): cv.boolean,
+        **{vol.Optional(key): ADJUST_VALUE for key in ADJUST_KEYS},
     }
 )
 SCHEMA_CREATE_PLAYLIST = vol.Schema(
@@ -191,6 +229,57 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 pause=call.data[ATTR_PAUSE],
             )
 
+    async def generate_image(call: ServiceCall) -> dict[str, Any]:
+        manager = _manager(hass)
+        device_id = call.data.get(ATTR_DEVICE_ID)
+        if call.data[ATTR_SHOW_NOW] and not device_id:
+            raise ServiceValidationError("Choose a screen to show the image on")
+        playlist = manager.require_playlist(call.data[ATTR_PLAYLIST]) if call.data.get(ATTR_PLAYLIST) else None
+        source = call.data.get("restyle_image")
+        item = await manager.async_generate_image(
+            call.data[ATTR_PROMPT],
+            entity_id=call.data.get(ATTR_AI_ENTITY),
+            device_id=device_id,
+            source=source["media_content_id"] if source else None,
+            epaper=call.data[ATTR_EPAPER],
+            title=call.data.get(ATTR_TITLE),
+        )
+        if playlist:
+            added = manager.store.add_items(playlist["id"], [item])
+            manager.playlists_changed(playlist["id"])
+            if call.data[ATTR_SHOW_NOW]:
+                await manager.async_show_item(device_id, playlist["id"], added[0]["id"])
+        elif call.data[ATTR_SHOW_NOW]:
+            await manager.async_show_media(
+                device_id, item["media_content_id"], item["media_content_type"], item["title"]
+            )
+        return item
+
+    async def add_ai_prompt(call: ServiceCall) -> None:
+        manager = _manager(hass)
+        playlist = manager.require_playlist(call.data[ATTR_PLAYLIST])
+        item = manager.new_ai_item(
+            call.data[ATTR_PROMPT],
+            title=call.data.get(ATTR_TITLE),
+            entity_id=call.data.get(ATTR_AI_ENTITY),
+            epaper=call.data[ATTR_EPAPER],
+        )
+        manager.store.add_items(playlist["id"], [item])
+        manager.playlists_changed(playlist["id"])
+
+    async def adjust_image(call: ServiceCall) -> None:
+        manager = _manager(hass)
+        changes: dict[str, Any] = {}
+        if (preset := call.data.get(ATTR_PRESET)) == "epaper":
+            changes.update(EPAPER_PRESET)
+        elif preset == "none":
+            changes.update({"auto_levels": False, **dict.fromkeys(ADJUST_KEYS, 1.0)})
+        changes.update({k: call.data[k] for k in ("auto_levels", *ADJUST_KEYS) if k in call.data})
+        media_id = call.data[ATTR_IMAGE]["media_content_id"]
+        manager.store.set_image_settings(media_id, **changes)
+        manager.media.invalidate(media_id)
+        manager.notify()
+
     async def create_playlist(call: ServiceCall) -> dict[str, Any]:
         manager = _manager(hass)
         playlist = manager.store.create_playlist(
@@ -211,6 +300,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register(DOMAIN, "add_image", add_image, SCHEMA_ADD_IMAGE)
     register(DOMAIN, "add_dashboard_page", add_dashboard_page, SCHEMA_ADD_DASHBOARD)
     register(DOMAIN, "show_dashboard_page", show_dashboard_page, SCHEMA_SHOW_DASHBOARD)
+    register(DOMAIN, "add_ai_prompt", add_ai_prompt, SCHEMA_ADD_AI_PROMPT)
+    register(DOMAIN, "adjust_image", adjust_image, SCHEMA_ADJUST)
+    register(
+        DOMAIN,
+        "generate_image",
+        generate_image,
+        SCHEMA_GENERATE,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     register(
         DOMAIN,
         "create_playlist",
