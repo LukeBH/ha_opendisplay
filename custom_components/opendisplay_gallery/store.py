@@ -20,6 +20,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import (
+    ADJUST_KEYS,
+    AI_ITEM_KEYS,
     DEFAULT_DITHER,
     DEFAULT_FIT,
     DEFAULT_REFRESH,
@@ -55,7 +57,13 @@ def default_screen() -> dict[str, Any]:
 
 def default_image_settings() -> dict[str, Any]:
     """Return default per-image settings."""
-    return {"fit": DEFAULT_FIT, "rotation": 0, "dither_mode": None}
+    return {
+        "fit": DEFAULT_FIT,
+        "rotation": 0,
+        "dither_mode": None,
+        "auto_levels": False,
+        **dict.fromkeys(ADJUST_KEYS, 1.0),
+    }
 
 
 class GalleryStore:
@@ -195,8 +203,9 @@ class GalleryStore:
     ) -> list[dict[str, Any]]:
         """Add images to a playlist; returns the new item records."""
         playlist = self.playlists[playlist_id]
-        new_items = [
-            {
+        new_items = []
+        for item in items:
+            record = {
                 "id": new_id(),
                 "media_content_id": item["media_content_id"],
                 "media_content_type": item.get("media_content_type") or "image/jpeg",
@@ -204,14 +213,25 @@ class GalleryStore:
                 or item["media_content_id"].rstrip("/").rsplit("/", 1)[-1]
                 or item["media_content_id"],
             }
-            for item in items
-        ]
+            # AI prompt items carry their prompt and options.
+            record.update({k: item[k] for k in AI_ITEM_KEYS if k in item})
+            new_items.append(record)
         if position is None:
             playlist["items"].extend(new_items)
         else:
             playlist["items"][position:position] = new_items
         self.async_save()
         return new_items
+
+    @callback
+    def update_item(self, playlist_id: str, item_id: str, **changes: Any) -> dict[str, Any]:
+        """Change an item's title or AI prompt options."""
+        item = self.item(playlist_id, item_id)
+        if item is None:
+            raise KeyError(item_id)
+        item.update(changes)
+        self.async_save()
+        return item
 
     @callback
     def remove_item(self, playlist_id: str, item_id: str) -> None:
@@ -242,10 +262,13 @@ class GalleryStore:
         """Update per-image settings."""
         settings = self.image_settings(media_content_id)
         settings.update({k: v for k, v in changes.items() if k in settings})
-        if settings == default_image_settings():
-            self.images.pop(media_content_id, None)
+        defaults = default_image_settings()
+        # Store only what differs from the defaults.
+        changed = {k: v for k, v in settings.items() if v != defaults[k]}
+        if changed:
+            self.images[media_content_id] = changed
         else:
-            self.images[media_content_id] = settings
+            self.images.pop(media_content_id, None)
         self.async_save()
 
     # ------------------------------------------------------------------ playback

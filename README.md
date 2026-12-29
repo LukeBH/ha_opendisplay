@@ -7,6 +7,8 @@ A custom integration that turns your [OpenDisplay](https://www.home-assistant.io
 - **Image library**: add images from anything in Home Assistant's media browser (local media, NAS, Immich, cameras…) or **upload straight from your phone or computer**.
 - **Per-image settings**: crop to fill, fit with borders, stretch or centre, plus rotation and dithering. Each image remembers its own settings.
 - **True previews**: see the image fitted and dithered to *your* screen's colours (e.g. Spectra 6) before you send it.
+- **AI images**: generate pictures with any AI you've set up in Home Assistant (Google Gemini, OpenAI…), one at a time or as a playlist that paints a brand-new image every time it changes. Restyle your own photos too, for example as an Edwardian Christmas card.
+- **Optimise photos for e-paper**: one click (or fine-tune sliders) for auto levels, brightness, contrast, saturation and sharpness, with a live preview.
 - **Dashboard pages**: show Home Assistant dashboard views on the screen, rendered fresh each time. Mix them with photos, or rotate between them in the built-in *Dashboard* playlist.
 - **Schedules**: for example "weekdays at 07:00 → *Morning* playlist", set up per screen in the card.
 - **Automation-friendly**: actions, entities and events for everything.
@@ -49,8 +51,8 @@ The card has:
 | Area | What you can do |
 |---|---|
 | **Now showing** | A dithered preview of what's on the screen; battery level; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
-| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, **Dashboard page**, drag to reorder, *show now*, and per-image settings with a side-by-side preview. |
-| **Playlists** | Create, rename, duplicate and delete playlists, or start one on this screen. |
+| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, **Dashboard page**, **AI image**, drag to reorder, *show now*, and per-image settings (fit, rotation, dithering, photo adjustments, *Restyle with AI*) with a side-by-side preview. |
+| **Playlists** | Create, rename, duplicate and delete playlists (including an **AI playlist**), or start one on this screen. |
 | **Schedule** | Time + weekday rules that switch this screen's playlist. |
 | **Screen** | Mounting rotation (for portrait frames), dithering algorithm, refresh mode and tone compression. |
 
@@ -79,6 +81,31 @@ Tips for good-looking pages:
 - **Dithering**: pages default to *no dithering*, which keeps text and icons sharp. Change it per page with the ⚙ button on its tile.
 - **Rendering takes a few seconds** (around 10 s when Puppet's browser starts cold). If rendering fails, the error shows in the card and the page is retried like an image.
 
+## AI images
+
+AI images use Home Assistant's own [AI Task](https://www.home-assistant.io/integrations/ai_task/) integration, so they work with **any** AI you've set up that can make images: Google Gemini, OpenAI and others. Add one under **Settings → Devices & services**, and optionally choose your default image AI under **Settings → System → AI Task**. If you have more than one, the card lets you pick.
+
+In the **Images** tab, click **AI image**:
+
+- **One image**: describe a picture and click **Generate**. It's made in your screen's shape. Try again until you like it, then **Add** it to a playlist (or **Add & show**). Generated images are saved in your media library under `opendisplay_gallery/ai`.
+- **New image each time**: adds a *prompt* to a playlist instead of a picture. Every time that item comes up, the AI paints a brand-new image from it, so the screen never shows the same picture twice. A playlist with just one AI prompt makes a new picture on each interval. Prompts can use templates, filled in each time, for example `A {{ now().strftime('%B') }} garden, the weather is {{ states('weather.home') }}`. Use **Keep** under *Now showing* to save a favourite as a normal image.
+- **AI playlist** (Playlists tab): creates a new playlist with an AI prompt and its own interval, and offers to start it straight away.
+- **Restyle with AI** (in a photo's settings ⚙): sends the photo to the AI with your instructions and saves the result as a new image. Presets include *Edwardian Christmas*, *Watercolour*, *Travel poster*, *Pop art* and *Storybook*. This needs an AI that accepts images (Gemini and OpenAI do).
+
+With **E-paper friendly** ticked (the default), the AI is told the image is for a colour e-paper screen, and which inks your screen has. It's asked for bold colours, strong contrast and simple shapes, which come out far better than fine detail and pastel gradients.
+
+Each image is one request to your AI provider, which may cost money. Choose intervals with that in mind. If generation fails, the error shows in the card and it is retried like a failed upload.
+
+## Optimising photos
+
+Photos that look great on a phone can look flat on e-paper, which has only a few inks. In a photo's settings (⚙ on its tile), open **Optimise photo**:
+
+- **Optimise for e-paper** applies auto levels, a little more brightness and contrast, stronger colours and extra sharpness.
+- **Auto levels** and the **Brightness**, **Contrast**, **Saturation** and **Sharpness** sliders (1 = unchanged) fine-tune it. The preview updates as you move them.
+- **Reset** turns adjustments off.
+
+Adjustments are saved per image and applied just before the image is dithered and sent. The original file is never changed. A magic-wand badge on the tile shows that a photo is adjusted; AI prompt items have a sparkle badge.
+
 ## Entities
 
 For each screen, a companion device **"<screen name> Gallery"** is created with:
@@ -105,6 +132,9 @@ For each screen, a companion device **"<screen name> Gallery"** is created with:
 | `opendisplay_gallery.add_dashboard_page` | `playlist`, `path` (e.g. `lovelace-home/0`, or a page number for Kindle Screensaver), optional `title` |
 | `opendisplay_gallery.show_dashboard_page` | `device_id`, `path`, optional `pause_playlist` |
 | `opendisplay_gallery.create_playlist` | `name`, `interval` (minutes, 0 = manual), `shuffle`; returns the new playlist id |
+| `opendisplay_gallery.generate_image` | `prompt`, optional `ai_entity_id`, `device_id` (shape it for this screen), `restyle_image` (a photo to restyle), `playlist`, `show_now`, `optimise_for_epaper` (default true), `title`; returns the new image's `media_content_id` |
+| `opendisplay_gallery.add_ai_prompt` | `playlist`, `prompt` (templates allowed), optional `title`, `ai_entity_id`, `optimise_for_epaper` |
+| `opendisplay_gallery.adjust_image` | `image`, optional `preset` (`epaper` / `none`), `auto_levels`, `brightness`, `contrast`, `saturation`, `sharpness` |
 
 ### Examples
 
@@ -146,6 +176,22 @@ actions:
 
 (Use `opendisplay_gallery.next_image` instead of `refresh` to move on rather than restoring the previous image.)
 
+Paint a new picture every morning, matching the weather:
+
+```yaml
+triggers:
+  - trigger: time
+    at: "06:30:00"
+actions:
+  - action: opendisplay_gallery.generate_image
+    data:
+      prompt: >-
+        A cheerful painting of a {{ states('weather.home') }} morning in an English village
+      device_id: 0123456789abcdef
+      playlist: Mornings
+      show_now: true
+```
+
 ### Events
 
 - `opendisplay_gallery_image_shown`: `device_id`, `screen`, `title`, `media_content_id`, `playlist_id`, `item_id`
@@ -157,7 +203,7 @@ actions:
 - Shuffle shows every image once per round, in a new random order each round.
 - If an upload fails (for example, the screen is out of Bluetooth range), the card and the `upload_status` sensor show the error. The same image is retried after 5 minutes, up to 3 times.
 - After a restart, the next change happens at its originally scheduled time; the integration doesn't refresh every screen at start-up.
-- A playlist with a single image isn't re-sent on every interval, which saves battery. A single dashboard page *is* re-rendered and re-sent, because its content changes.
+- A playlist with a single image isn't re-sent on every interval, which saves battery. A single dashboard page *is* re-rendered and re-sent, because its content changes, and a single AI prompt makes a new image each time.
 
 ## Tips
 

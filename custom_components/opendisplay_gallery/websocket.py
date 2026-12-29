@@ -9,7 +9,16 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .compat import vol
-from .const import DITHER_MODES, DOMAIN, FIT_MODES, REFRESH_MODES, ROTATIONS
+from .const import (
+    ADJUST_KEYS,
+    ADJUST_RANGE,
+    DITHER_MODES,
+    DOMAIN,
+    EPAPER_PRESET,
+    FIT_MODES,
+    REFRESH_MODES,
+    ROTATIONS,
+)
 from .manager import GalleryManager
 
 PREFIX = f"{DOMAIN}/"
@@ -19,8 +28,13 @@ ITEM_SCHEMA = vol.Schema(
         vol.Required("media_content_id"): str,
         vol.Optional("media_content_type"): vol.Any(str, None),
         vol.Optional("title"): vol.Any(str, None),
+        # AI prompt items
+        vol.Optional("prompt"): str,
+        vol.Optional("ai_entity_id"): vol.Any(str, None),
+        vol.Optional("epaper"): bool,
     }
 )
+ADJUST_VALUE = vol.All(vol.Coerce(float), vol.Range(min=ADJUST_RANGE[0], max=ADJUST_RANGE[1]))
 RULE_SCHEMA = vol.Schema(
     {
         vol.Optional("id"): vol.Any(str, None),
@@ -69,6 +83,10 @@ def async_register(hass: HomeAssistant) -> None:
         ws_playlist_remove_item,
         ws_playlist_reorder,
         ws_image_update,
+        ws_playlist_update_item,
+        ws_ai_generate,
+        ws_ai_add_prompt,
+        ws_ai_keep,
         ws_screen_update,
         ws_screen_set_playlist,
         ws_screen_show,
@@ -235,12 +253,21 @@ async def ws_playlist_reorder(manager: GalleryManager, msg: dict[str, Any]) -> A
         vol.Optional("fit"): vol.In(FIT_MODES),
         vol.Optional("rotation"): vol.All(vol.Coerce(int), vol.In(ROTATIONS)),
         vol.Optional("dither_mode"): vol.Any(None, vol.In(DITHER_MODES)),
+        vol.Optional("auto_levels"): bool,
+        **{vol.Optional(key): ADJUST_VALUE for key in ADJUST_KEYS},
+        vol.Optional("preset"): vol.In(["epaper", "none"]),
     }
 )
 @_handler
 async def ws_image_update(manager: GalleryManager, msg: dict[str, Any]) -> Any:
-    """Change how an image is fitted/rotated/dithered."""
-    changes = {k: msg[k] for k in ("fit", "rotation", "dither_mode") if k in msg}
+    """Change how an image is fitted/rotated/dithered/adjusted."""
+    changes: dict[str, Any] = {}
+    if (preset := msg.get("preset")) == "epaper":
+        changes.update(EPAPER_PRESET)
+    elif preset == "none":
+        changes.update({"auto_levels": False, **dict.fromkeys(ADJUST_KEYS, 1.0)})
+    keys = ("fit", "rotation", "dither_mode", "auto_levels", *ADJUST_KEYS)
+    changes.update({k: msg[k] for k in keys if k in msg})
     manager.store.set_image_settings(msg["media_content_id"], **changes)
     manager.media.invalidate(msg["media_content_id"])
     manager.notify()
@@ -337,3 +364,116 @@ async def ws_screen_refresh(manager: GalleryManager, msg: dict[str, Any]) -> Any
     """Re-send the current image."""
     await manager.async_refresh(msg["device_id"])
     return None
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "playlist/update_item",
+        vol.Required("playlist_id"): str,
+        vol.Required("item_id"): str,
+        vol.Optional("title"): str,
+        vol.Optional("prompt"): vol.All(str, vol.Length(min=1)),
+        vol.Optional("ai_entity_id"): vol.Any(str, None),
+        vol.Optional("epaper"): bool,
+    }
+)
+@_handler
+async def ws_playlist_update_item(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """Rename an item or change an AI item's prompt."""
+    changes = {k: msg[k] for k in ("title", "prompt", "ai_entity_id", "epaper") if k in msg}
+    item = manager.store.update_item(msg["playlist_id"], msg["item_id"], **changes)
+    manager.playlists_changed(msg["playlist_id"])
+    return item
+
+
+# ------------------------------------------------------------------------ AI
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "ai/generate",
+        vol.Required("prompt"): str,
+        vol.Optional("entity_id"): vol.Any(str, None),
+        vol.Optional("device_id"): vol.Any(str, None),
+        vol.Optional("source"): vol.Any(str, None),
+        vol.Optional("epaper", default=True): bool,
+        vol.Optional("title"): vol.Any(str, None),
+        vol.Optional("playlist_id"): vol.Any(str, None),
+        vol.Optional("show", default=False): bool,
+    }
+)
+@_handler
+async def ws_ai_generate(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """Generate (or restyle) one image; optionally add it to a playlist / show it."""
+    item = await manager.async_generate_image(
+        msg["prompt"],
+        entity_id=msg.get("entity_id"),
+        device_id=msg.get("device_id"),
+        source=msg.get("source"),
+        epaper=msg["epaper"],
+        title=msg.get("title"),
+    )
+    return await _place(manager, item, msg.get("playlist_id"), msg.get("device_id"), msg["show"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "ai/add_prompt",
+        vol.Required("playlist_id"): str,
+        vol.Required("prompt"): str,
+        vol.Optional("title"): vol.Any(str, None),
+        vol.Optional("entity_id"): vol.Any(str, None),
+        vol.Optional("epaper", default=True): bool,
+        vol.Optional("position"): vol.All(int, vol.Range(min=0)),
+    }
+)
+@_handler
+async def ws_ai_add_prompt(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """Add an AI prompt item: a new image is generated each time it comes up."""
+    manager.require_playlist(msg["playlist_id"])
+    item = manager.new_ai_item(
+        msg["prompt"], title=msg.get("title"), entity_id=msg.get("entity_id"), epaper=msg["epaper"]
+    )
+    added = manager.store.add_items(msg["playlist_id"], [item], msg.get("position"))
+    manager.playlists_changed(msg["playlist_id"])
+    return added[0]
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "ai/keep",
+        vol.Required("media_content_id"): str,
+        vol.Optional("title"): vol.Any(str, None),
+        vol.Optional("playlist_id"): vol.Any(str, None),
+    }
+)
+@_handler
+async def ws_ai_keep(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """Save the latest image of an AI prompt item as a normal image."""
+    item = await manager.async_keep_ai_image(msg["media_content_id"], msg.get("title"))
+    return await _place(manager, item, msg.get("playlist_id"), None, False)
+
+
+async def _place(
+    manager: GalleryManager,
+    item: dict[str, Any],
+    playlist_id: str | None,
+    device_id: str | None,
+    show: bool,
+) -> dict[str, Any]:
+    """Add a new image to a playlist and/or show it."""
+    result = dict(item)
+    if playlist_id:
+        playlist = manager.require_playlist(playlist_id)
+        added = manager.store.add_items(playlist["id"], [item])
+        manager.playlists_changed(playlist["id"])
+        result["playlist_id"] = playlist["id"]
+        result["item_id"] = added[0]["id"]
+        if show and device_id:
+            await manager.async_show_item(device_id, playlist["id"], added[0]["id"])
+            return result
+    if show and device_id:
+        await manager.async_show_media(
+            device_id, item["media_content_id"], item["media_content_type"], item["title"]
+        )
+    return result

@@ -128,3 +128,91 @@ create_playlist:
       default: false
       selector:
         boolean:
+
+generate_image:
+  fields:
+    prompt:
+      required: true
+      example: "A cosy Edwardian Christmas scene by candlelight"
+      selector:
+        text:
+          multiline: true
+    ai_entity_id: &ai_entity
+      selector:
+        entity:
+          filter:
+            domain: ai_task
+            supported_features:
+              - ai_task.AITaskEntityFeature.GENERATE_IMAGE
+    device_id:
+      selector:
+        device:
+          integration: opendisplay
+    restyle_image:
+      selector:
+        media:
+          accept:
+            - image/*
+    playlist:
+      example: "AI art"
+      selector:
+        text:
+    show_now:
+      default: false
+      selector:
+        boolean:
+    optimise_for_epaper: &epaper
+      default: true
+      selector:
+        boolean:
+    title:
+      selector:
+        text:
+
+add_ai_prompt:
+  fields:
+    playlist:
+      required: true
+      example: "AI art"
+      selector:
+        text:
+    prompt:
+      required: true
+      example: "A watercolour landscape for {{ now().strftime('%B') }}, the weather is {{ states('weather.home') }}"
+      selector:
+        text:
+          multiline: true
+    title:
+      selector:
+        text:
+    ai_entity_id: *ai_entity
+    optimise_for_epaper: *epaper
+
+adjust_image:
+  fields:
+    image:
+      required: true
+      selector:
+        media:
+          accept:
+            - image/*
+    preset:
+      selector:
+        select:
+          translation_key: preset
+          options:
+            - epaper
+            - none
+    auto_levels:
+      selector:
+        boolean:
+    brightness: &adjust
+      selector:
+        number:
+          min: 0.3
+          max: 3
+          step: 0.05
+          mode: slider
+    contrast: *adjust
+    saturation: *adjust
+    sharpness: *adjust

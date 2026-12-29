@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.4.0";
+const CARD_VERSION = "0.5.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -56,6 +56,28 @@ const esc = (value) =>
 const DASHBOARD_PREFIX = `${DOMAIN}://dashboard/`;
 const isDashboard = (mcid) => String(mcid || "").startsWith(DASHBOARD_PREFIX);
 const dashboardPath = (mcid) => String(mcid || "").slice(DASHBOARD_PREFIX.length);
+
+const AI_PREFIX = `${DOMAIN}://ai/`;
+const isAi = (mcid) => String(mcid || "").startsWith(AI_PREFIX);
+const ADJUST_KEYS = ["brightness", "contrast", "saturation", "sharpness"];
+const ADJUST_LABELS = { brightness: "Brightness", contrast: "Contrast", saturation: "Saturation", sharpness: "Sharpness" };
+const ADJUST_DEFAULTS = { auto_levels: false, brightness: 1, contrast: 1, saturation: 1, sharpness: 1 };
+const EPAPER_PRESET = { auto_levels: true, brightness: 1.05, contrast: 1.15, saturation: 1.4, sharpness: 1.4 };
+const adjustParam = (a) => [a?.auto_levels ? 1 : 0, ...ADJUST_KEYS.map((k) => Number(a?.[k] ?? 1))].join(",");
+const isAdjusted = (a) => !!a && (a.auto_levels || ADJUST_KEYS.some((k) => Math.abs(Number(a[k] ?? 1) - 1) > 0.005));
+const RESTYLE_PRESETS = [
+  ["Edwardian Christmas", "Restyle this photo as a hand-painted Edwardian Christmas card: rich festive reds and greens, warm candlelight, snow, holly and period clothing, with an ornate border."],
+  ["Watercolour", "Repaint this photo as a loose watercolour painting with bold washes of colour and clean white paper showing through."],
+  ["Travel poster", "Redraw this photo as a vintage 1930s travel poster: flat bold colours, strong outlines and simple shapes."],
+  ["Pop art", "Turn this photo into bright pop art in the style of a comic book, with thick black outlines and flat primary colours."],
+  ["Storybook", "Redraw this photo as a charming children's storybook illustration with soft shapes and cheerful colours."],
+];
+const AI_IDEAS = [
+  "A cosy cottage in a snowy forest at dusk, warm light in the windows",
+  "A lighthouse on a rocky coast under a dramatic sky, vintage poster style",
+  "A colourful still life of fruit and flowers in the style of Matisse",
+  "A {{ now().strftime('%B') }} scene in an English country garden, the weather is {{ states('weather.home') }}",
+];
 
 const isImageItem = (item) =>
   item.media_class === "image" || String(item.media_content_type || "").startsWith("image/");
@@ -165,7 +187,27 @@ class OpenDisplayGalleryCard extends HTMLElement {
       this._ui.editPlaylistId = null;
     }
     this._render();
-    if (this._dialog) this._renderDialog();
+    if (this._dialog) this._renderDialogSoon();
+  }
+
+  /** Re-render the dialog, but not while someone is typing or dragging a slider in it. */
+  _renderDialogSoon() {
+    if (this._dialog?.type === "ai") return; // has its own state; nothing from the server to show
+    const active = this.shadowRoot.activeElement;
+    if (active && active.closest?.(".dialog-host") && ["INPUT", "TEXTAREA"].includes(active.tagName)) {
+      if (!this._dialogPending) {
+        this._dialogPending = true;
+        active.addEventListener("focusout", (ev) => {
+          this._dialogPending = false;
+          // Moving to a button in the dialog: re-rendering now would swallow its
+          // click. Its action updates the dialog anyway.
+          if (ev.relatedTarget?.closest?.(".dialog-host")) return;
+          if (this._dialog) this._renderDialog();
+        }, { once: true });
+      }
+      return;
+    }
+    this._renderDialog();
   }
 
   // ---------------------------------------------------------------- helpers
@@ -215,7 +257,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
   }
 
   _imageSettings(mcid) {
-    return { fit: "cover", rotation: 0, dither_mode: null, ...(this._state?.images?.[mcid] || {}) };
+    return { fit: "cover", rotation: 0, dither_mode: null, ...ADJUST_DEFAULTS, ...(this._state?.images?.[mcid] || {}) };
   }
 
   async _ws(type, data = {}) {
@@ -232,7 +274,22 @@ class OpenDisplayGalleryCard extends HTMLElement {
   }
 
   _thumbUrl(mcid, size = 256) {
-    return `${API}/thumbnail?media_content_id=${encodeURIComponent(mcid)}&size=${size}`;
+    const bust = isAi(mcid) ? `&t=${encodeURIComponent(this._aiStamp(mcid))}` : "";
+    return `${API}/thumbnail?media_content_id=${encodeURIComponent(mcid)}&size=${size}${bust}`;
+  }
+
+  /** Changes whenever an AI prompt item makes a new image, so its thumbnail reloads. */
+  _aiStamp(mcid) {
+    const shown = (this._state?.screens || [])
+      .map((s) => s.current)
+      .filter((c) => c?.media_content_id === mcid)
+      .map((c) => c.shown_at)
+      .sort();
+    return shown.pop() || "";
+  }
+
+  get _aiEntities() {
+    return this._state?.ai?.entities || [];
   }
 
   _previewUrl(deviceId, mcid, params = {}) {
@@ -344,16 +401,16 @@ class OpenDisplayGalleryCard extends HTMLElement {
       if (shown.applied) {
         // Exactly what was sent, even if the image's settings changed since.
         const a = shown.applied;
-        params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "" };
+        params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "", adjust: adjustParam(a.adjust) };
       } else {
         const settings = this._imageSettings(shown.media_content_id);
-        params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression].join("|") };
+        params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression, adjustParam(settings)].join("|") };
         if (shown.fit) params.fit = shown.fit;
         if (shown.rotation !== undefined && shown.rotation !== null) params.rotation = shown.rotation;
       }
       let mcid = shown.media_content_id;
       if (shown.rendered_media_content_id) {
-        // A dashboard page: show the render that was sent, not a new one.
+        // A dashboard page or AI image: show the one that was sent, not a new one.
         mcid = shown.rendered_media_content_id;
         params.shown = shown.shown_at;
       }
@@ -364,7 +421,11 @@ class OpenDisplayGalleryCard extends HTMLElement {
       : "5 / 3";
     let status = "";
     if (screen.status === "uploading") {
-      status = `<div class="status uploading"><div class="spinner small"></div>Sending ${esc(screen.pending?.title || "image")} to the screen…</div>`;
+      const what = esc(screen.pending?.title || "image");
+      const text = screen.stage === "generating" ? `Generating ${what} with AI…`
+        : screen.stage === "rendering" ? `Rendering ${what}…`
+        : `Sending ${what} to the screen…`;
+      status = `<div class="status uploading"><div class="spinner small"></div>${text}</div>`;
     } else if (screen.status === "error") {
       status = `<div class="status error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${esc(screen.error || "Upload failed")}</span>
         <button class="link" data-action="refresh">Try again</button></div>`;
@@ -380,7 +441,8 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <div class="frame-wrap"><div class="frame ${screen.status === "uploading" ? "busy" : ""}" style="aspect-ratio:${aspect}">${preview}</div></div>
         <div class="now-info">
           <div class="label">Now showing</div>
-          <div class="title">${esc(screen.current?.title || "—")}</div>
+          <div class="title">${esc(screen.current?.title || "—")}${isAi(screen.current?.media_content_id) && screen.current?.rendered_media_content_id
+            ? ` <button class="link small" data-action="ai-keep" title="Save this AI image so it can be shown again"><ha-icon icon="mdi:content-save-outline"></ha-icon>Keep</button>` : ""}</div>
           <div class="meta">${this._batteryHtml(screen)}${pos ? `<span>${pos}</span>` : ""}${next}</div>
           <label class="field">
             <span>Playlist</span>
@@ -431,11 +493,16 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const currentId = isActive ? screen.current?.item_id : null;
     const items = playlist.items
       .map((item, index) => `
-        <div class="tile ${item.id === currentId ? "current" : ""} ${isDashboard(item.media_content_id) ? "page" : ""}" draggable="true" data-item="${item.id}">
+        <div class="tile ${item.id === currentId ? "current" : ""} ${isDashboard(item.media_content_id) ? "page" : ""} ${isAi(item.media_content_id) ? "ai" : ""}" draggable="true" data-item="${item.id}">
           ${isDashboard(item.media_content_id)
             ? `<div class="page-tile"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon><span>${esc(dashboardPath(item.media_content_id))}</span></div>`
-            : `<img data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">`}
+            : isAi(item.media_content_id)
+              ? `<div class="page-tile ai-tile"><ha-icon icon="mdi:creation"></ha-icon><span>${esc(item.prompt)}</span></div>
+                 <img class="over" data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">`
+              : `<img data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">`}
           <span class="badge">${index + 1}</span>
+          ${isAi(item.media_content_id) ? `<span class="ai-badge" title="A new AI image each time"><ha-icon icon="mdi:creation"></ha-icon></span>` : ""}
+          ${isAdjusted(this._imageSettings(item.media_content_id)) ? `<span class="adj-badge" title="Photo adjusted"><ha-icon icon="mdi:auto-fix"></ha-icon></span>` : ""}
           ${item.id === currentId ? `<span class="live"><ha-icon icon="mdi:monitor-eye"></ha-icon></span>` : ""}
           <div class="tile-bar">
             <span class="tile-title" title="${esc(item.title)}">${esc(item.title)}</span>
@@ -464,13 +531,14 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <button class="btn primary" data-action="upload"><ha-icon icon="mdi:upload"></ha-icon>Upload</button>
         <button class="btn" data-action="browse"><ha-icon icon="mdi:folder-multiple-image"></ha-icon>Media library</button>
         <button class="btn" data-action="add-page"><ha-icon icon="mdi:view-dashboard-outline"></ha-icon>Dashboard page</button>
+        <button class="btn" data-action="ai"><ha-icon icon="mdi:creation"></ha-icon>AI image</button>
         ${!isActive ? `<button class="btn" data-action="activate" data-playlist="${playlist.id}"><ha-icon icon="mdi:play"></ha-icon>Show this playlist</button>` : ""}
         <input type="file" accept="image/*" multiple hidden class="file-input">
       </div>
       ${this._uploading ? `<div class="status uploading"><div class="spinner small"></div>Uploading ${this._uploading} image${this._uploading > 1 ? "s" : ""}…</div>` : ""}
       ${playlist.items.length
         ? `<div class="grid" data-playlist="${playlist.id}">${items}</div><div class="hint">Drag images to reorder. Drop files here to upload.</div>`
-        : `<div class="drop-empty" data-playlist="${playlist.id}"><ha-icon icon="mdi:image-plus"></ha-icon><div>This playlist is empty.</div><small>Upload images, drop files here, add from the media library, or add dashboard pages.</small></div>`}`;
+        : `<div class="drop-empty" data-playlist="${playlist.id}"><ha-icon icon="mdi:image-plus"></ha-icon><div>This playlist is empty.</div><small>Upload images, drop files here, add from the media library, add dashboard pages or create images with AI.</small></div>`}`;
   }
 
   _intervalOptions(selected) {
@@ -502,7 +570,10 @@ class OpenDisplayGalleryCard extends HTMLElement {
           })
           .join("")}
       </div>
-      <div class="row"><button class="btn primary" data-action="new-playlist"><ha-icon icon="mdi:playlist-plus"></ha-icon>New playlist</button></div>`;
+      <div class="row">
+        <button class="btn primary" data-action="new-playlist"><ha-icon icon="mdi:playlist-plus"></ha-icon>New playlist</button>
+        <button class="btn" data-action="ai-playlist"><ha-icon icon="mdi:creation"></ha-icon>AI playlist</button>
+      </div>`;
   }
 
   _scheduleTabHtml(screen) {
@@ -686,6 +757,18 @@ class OpenDisplayGalleryCard extends HTMLElement {
       case "add-page":
         this._openPageDialog(this._editPlaylist.id);
         break;
+      case "ai":
+        this._openAiDialog({ playlistId: this._editPlaylist.id });
+        break;
+      case "ai-playlist":
+        this._openAiDialog({ playlistId: "", mode: "prompt" });
+        break;
+      case "ai-keep": {
+        const cur = screen.current;
+        const kept = await this._ws("ai/keep", { media_content_id: cur.media_content_id, playlist_id: cur.playlist_id || null });
+        this._toast(`Saved “${kept.title}”${cur.playlist_id ? " to the playlist" : " to the media library"}`);
+        break;
+      }
       case "new-playlist": {
         const name = await this._prompt("New playlist", "Name", "");
         if (!name) return;
@@ -840,6 +923,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
     if (d.type === "browse") content = this._browserHtml(d);
     else if (d.type === "image") content = this._imageDialogHtml(d);
     else if (d.type === "page") content = this._pageDialogHtml(d);
+    else if (d.type === "ai") content = this._aiDialogHtml(d);
     else if (d.type === "prompt") content = `
         <h2>${esc(d.title)}</h2>
         <label class="field"><span>${esc(d.label)}</span><input type="text" class="prompt-input" value="${esc(d.value)}"></label>
@@ -854,10 +938,17 @@ class OpenDisplayGalleryCard extends HTMLElement {
       host.addEventListener("click", (ev) => this._onDialogClick(ev));
       host.addEventListener("change", (ev) => this._onDialogChange(ev));
       host.addEventListener("input", (ev) => {
-        const key = ev.target.dataset?.dlgInput;
         const d = this._dialog;
+        if (ev.target.dataset?.adjust && d?.type === "image") {
+          this._onAdjustInput(ev.target);
+          return;
+        }
+        const key = ev.target.dataset?.dlgInput;
         if (!key || !d) return;
         d[key] = ev.target.value;
+        if (key === "prompt") {
+          host.querySelectorAll("[data-needs-prompt]").forEach((b) => (b.disabled = !ev.target.value.trim() || !!d.busy));
+        }
         if (key === "path") {
           // Update the buttons without re-rendering (keeps the cursor in place).
           const ok = !!ev.target.value.trim();
@@ -867,7 +958,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
         }
       });
       host.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") this._closeDialog(null);
+        if (ev.key === "Escape" && !this._dialog?.busy) this._closeDialog(null);
         if (ev.key === "Enter" && this._dialog?.type === "prompt") this._closeDialog(host.querySelector(".prompt-input").value.trim());
       });
     }
@@ -1074,26 +1165,51 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const playlist = this._playlist(d.playlistId);
     const index = playlist.items.findIndex((i) => i.id === d.itemId);
     const opts = this._state.options;
-    const previewSrc = this._previewUrl(screen.device_id, d.item.media_content_id, {
-      fit: d.fit,
-      rotation: d.rotation,
-      dither_mode: d.dither_mode || "",
-      mount_rotation: screen.settings.rotation,
-      v: [screen.settings.dither_mode, screen.settings.tone_compression].join("|"),
-    });
+    const previewSrc = this._imagePreviewSrc(d);
     const aspect = screen.width && screen.height
       ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
       : "5 / 3";
     const page = isDashboard(d.item.media_content_id);
+    const aiItem = isAi(d.item.media_content_id);
+    const original = aiItem
+      ? `<figure><div class="frame original"><div class="page-tile ai-tile"><ha-icon icon="mdi:creation"></ha-icon><span>No image yet: one is generated when this item is shown.</span></div><img class="over" data-src="${esc(this._thumbUrl(d.item.media_content_id, 768))}" alt=""></div><figcaption>Latest AI image</figcaption></figure>`
+      : `<figure><div class="frame original"><img data-src="${esc(this._thumbUrl(d.item.media_content_id, 768))}" alt=""></div><figcaption>Original</figcaption></figure>`;
+    const aiFields = aiItem ? `
+      <label class="field"><span>Prompt <small>(a new image is generated from it each time this item is shown)</small></span>
+        <textarea rows="3" data-dlg-input="prompt">${esc(d.prompt ?? d.item.prompt)}</textarea></label>
+      <div class="row wrap">
+        ${this._aiEntities.length > 1 ? `<label class="field grow"><span>AI</span><select data-dlg="item-entity">${this._aiEntityOptions(d.item.ai_entity_id)}</select></label>` : ""}
+        <label class="check-row"><input type="checkbox" data-dlg="item-epaper" ${d.item.epaper !== false ? "checked" : ""}>Ask for an e-paper friendly image</label>
+        <button class="btn" data-dlg="save-prompt"><ha-icon icon="mdi:content-save-outline"></ha-icon>Save prompt</button>
+        <button class="btn" data-dlg="keep-ai"><ha-icon icon="mdi:image-plus"></ha-icon>Keep latest image</button>
+      </div>` : "";
+    const adjust = page ? "" : `
+      <details class="adjust" ${isAdjusted(d) ? "open" : ""}>
+        <summary><ha-icon icon="mdi:auto-fix"></ha-icon>Optimise photo ${isAdjusted(d) ? `<em class="pill">On</em>` : ""}</summary>
+        <div class="row wrap">
+          <button class="btn" data-dlg="preset-epaper"><ha-icon icon="mdi:palette"></ha-icon>Optimise for e-paper</button>
+          <label class="check-row"><input type="checkbox" data-dlg="auto-levels" ${d.auto_levels ? "checked" : ""}>Auto levels</label>
+          <span class="grow"></span>
+          <button class="btn" data-dlg="preset-none" ${isAdjusted(d) ? "" : "disabled"}>Reset</button>
+        </div>
+        <div class="sliders">${ADJUST_KEYS.map((k) => `
+          <label class="slider"><span>${ADJUST_LABELS[k]}</span>
+            <input type="range" min="0.3" max="2.5" step="0.05" value="${Number(d[k] ?? 1)}" data-adjust="${k}">
+            <output data-adjust-out="${k}">${Number(d[k] ?? 1).toFixed(2)}</output></label>`).join("")}
+        </div>
+        <p class="hint">Applied before the image is dithered and sent. E-paper shows fewer colours than a phone screen, so stronger contrast and colour usually look better.${this._aiEntities.some((e) => e.attachments) && !aiItem ? " To redraw the photo in a new style, use <b>Restyle with AI</b>." : ""}</p>
+      </details>`;
     return `
       <h2>${esc(d.item.title)}</h2>
+      ${aiFields}
       ${page
         ? `<p class="sub">Dashboard page <code>${esc(dashboardPath(d.item.media_content_id))}</code>, rendered fresh each time it's shown.</p>
            <div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(previewSrc)}" alt=""></div></div>`
         : `<div class="preview-pair">
-        <figure><div class="frame original"><img data-src="${esc(this._thumbUrl(d.item.media_content_id, 768))}" alt=""></div><figcaption>Original</figcaption></figure>
-        <figure><div class="frame" style="aspect-ratio:${aspect}"><img data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
+        ${original}
+        <figure><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-preview data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
       </div>
+      ${adjust}
       <div class="field"><span>Fit</span><div class="seg">${opts.fit_modes
         .map((f) => `<button class="${d.fit === f ? "on" : ""}" data-dlg="fit" data-value="${f}">${FIT_LABELS[f] || f}</button>`)
         .join("")}</div></div>`}
@@ -1109,15 +1225,235 @@ class OpenDisplayGalleryCard extends HTMLElement {
       </div>
       <p class="hint">${page
         ? "Rotation and dithering are saved for this page. The page is rendered at the screen's size, so it always fills it."
-        : "Fit, rotation and dithering are saved for this image, everywhere it is used."}</p>
+        : "Fit, rotation, dithering and photo adjustments are saved for this image, everywhere it is used."}</p>
       <div class="dialog-actions">
         <button class="icon-btn" title="Move earlier" data-dlg="move" data-delta="-1" ${index <= 0 ? "disabled" : ""}><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <button class="icon-btn" title="Move later" data-dlg="move" data-delta="1" ${index >= playlist.items.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:arrow-right"></ha-icon></button>
         <button class="btn danger" data-dlg="remove"><ha-icon icon="mdi:playlist-remove"></ha-icon>Remove</button>
         <span class="grow"></span>
+        ${!page && !aiItem && this._aiEntities.some((e) => e.attachments) ? `<button class="btn" data-dlg="restyle"><ha-icon icon="mdi:creation"></ha-icon>Restyle with AI</button>` : ""}
         <button class="btn" data-dlg="cancel">Close</button>
         <button class="btn primary" data-dlg="show"><ha-icon icon="mdi:monitor-arrow-down"></ha-icon>Show now</button>
       </div>`;
+  }
+
+  _imagePreviewSrc(d) {
+    const screen = this._screen;
+    return this._previewUrl(screen.device_id, d.item.media_content_id, {
+      fit: d.fit,
+      rotation: d.rotation,
+      dither_mode: d.dither_mode || "",
+      mount_rotation: screen.settings.rotation,
+      adjust: isDashboard(d.item.media_content_id) ? undefined : adjustParam(d),
+      t: isAi(d.item.media_content_id) ? this._aiStamp(d.item.media_content_id) : undefined,
+      v: [screen.settings.dither_mode, screen.settings.tone_compression].join("|"),
+    });
+  }
+
+  /** A slider moved: update its number now and the preview shortly after. */
+  _onAdjustInput(input) {
+    const d = this._dialog;
+    const key = input.dataset.adjust;
+    d[key] = Number(input.value);
+    const out = this.shadowRoot.querySelector(`[data-adjust-out="${key}"]`);
+    if (out) out.textContent = d[key].toFixed(2);
+    clearTimeout(this._adjustTimer);
+    this._adjustTimer = setTimeout(() => {
+      const img = this.shadowRoot.querySelector(".dialog-host img[data-preview]");
+      if (!img || this._dialog !== d) return;
+      img.dataset.src = this._imagePreviewSrc(d);
+      img.dataset.loadedSrc = img.dataset.src;
+      img.classList.remove("loaded");
+      this._loadImage(img);
+    }, 350);
+  }
+
+  _aiEntityOptions(selected) {
+    const preferred = this._state.ai?.preferred;
+    return [`<option value="" ${!selected ? "selected" : ""}>Default${preferred ? ` (${esc(this._aiEntities.find((e) => e.entity_id === preferred)?.name || preferred)})` : ""}</option>`,
+      ...this._aiEntities.map((e) => `<option value="${esc(e.entity_id)}" ${e.entity_id === selected ? "selected" : ""}>${esc(e.name)}</option>`)].join("");
+  }
+
+  // AI images ---------------------------------------------------------------
+
+  /** mode: "image" (one image), "prompt" (new image each time) or "restyle" (a photo). */
+  _openAiDialog({ playlistId = "", mode = "image", source = null, sourceTitle = "", fit, rotation } = {}) {
+    this._dialog = {
+      type: "ai", mode, playlistId, source, sourceTitle, fit, rotation,
+      prompt: "", title: "", entity: "", epaper: true, newName: mode === "prompt" && !playlistId ? "AI art" : "",
+      interval: 60, showNow: true, busy: false, result: null, error: null,
+    };
+    this._renderDialog();
+  }
+
+  _aiDialogHtml(d) {
+    const screen = this._screen;
+    const entities = this._aiEntities;
+    const restyle = d.mode === "restyle";
+    const canAttach = entities.some((e) => e.attachments);
+    if (!entities.length) {
+      return `
+        <h2>Create with AI</h2>
+        <p>No AI that can generate images is set up in Home Assistant yet.</p>
+        <p>Add an AI integration that makes images, such as <b>Google Gemini</b> or <b>OpenAI</b> (Settings → Devices &amp; services), then choose it under Settings → System → AI Task. It will show up here automatically.</p>
+        <div class="dialog-actions"><span class="grow"></span><button class="btn primary" data-dlg="cancel">OK</button></div>`;
+    }
+    const aspect = screen?.width && screen?.height
+      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
+      : "5 / 3";
+    const playlists = this._state.playlists;
+    const playlistSelect = `
+      <label class="field grow"><span>${d.mode === "prompt" ? "Add to playlist" : "Playlist"}</span>
+        <select data-dlg="ai-playlist">
+          ${playlists.map((p) => `<option value="${p.id}" ${p.id === d.playlistId ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+          <option value="" ${!d.playlistId ? "selected" : ""}>＋ New playlist…</option>
+        </select></label>
+      ${!d.playlistId ? `<label class="field grow"><span>New playlist name</span><input type="text" data-dlg-input="newName" value="${esc(d.newName)}" placeholder="AI art"></label>` : ""}`;
+    const modeSeg = restyle ? "" : `
+      <div class="seg wide">
+        <button class="${d.mode === "image" ? "on" : ""}" data-dlg="ai-mode" data-value="image"><ha-icon icon="mdi:image-outline"></ha-icon>One image</button>
+        <button class="${d.mode === "prompt" ? "on" : ""}" data-dlg="ai-mode" data-value="prompt"><ha-icon icon="mdi:refresh-auto"></ha-icon>New image each time</button>
+      </div>
+      <p class="hint">${d.mode === "prompt"
+        ? "Adds a prompt to the playlist. Each time it comes up, your AI makes a brand-new image from it, so the screen never shows the same picture twice. Each image is one request to your AI provider."
+        : "Generates one image now. You can try again until you like it, then add it to a playlist or show it."}</p>`;
+    const ideas = restyle ? RESTYLE_PRESETS : AI_IDEAS.map((text) => [text.replace(/\{\{.*?\}\}/g, "…").slice(0, 40), text]);
+    const source = restyle ? `
+      <div class="restyle-source">
+        <img data-src="${esc(this._thumbUrl(d.source, 256))}" alt="">
+        <div><b>${esc(d.sourceTitle)}</b><div class="sub">The AI redraws this photo using your instructions. The original is kept.</div></div>
+      </div>` : "";
+    let resultHtml = "";
+    if (d.busy) {
+      resultHtml = `<div class="status uploading"><div class="spinner small"></div>${d.mode === "prompt" ? "Adding…" : "Generating with AI… this can take up to a minute."}</div>`;
+    } else if (d.error) {
+      resultHtml = `<div class="status error"><ha-icon icon="mdi:alert-circle-outline"></ha-icon><span>${esc(d.error)}</span></div>`;
+    } else if (d.result && screen) {
+      resultHtml = `
+        <div class="preview-pair">
+          <figure><div class="frame original"><img data-src="${esc(this._thumbUrl(d.result.media_content_id, 768))}" alt=""></div><figcaption>Generated</figcaption></figure>
+          <figure><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(this._previewUrl(screen.device_id, d.result.media_content_id, { mount_rotation: screen.settings.rotation, fit: d.fit, rotation: d.rotation }))}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
+        </div>
+        <p class="hint">Saved to your media library (${esc(d.result.media_content_id.split("/").slice(-2).join("/"))}).</p>`;
+    }
+    const busy = d.busy ? "disabled" : "";
+    const noPrompt = !String(d.prompt).trim() || d.busy ? "disabled" : "";
+    let actions;
+    if (d.mode === "prompt") {
+      actions = `
+        <span class="grow"></span>
+        <button class="btn" data-dlg="cancel" ${busy}>Cancel</button>
+        <button class="btn primary" data-dlg="ai-add-prompt" data-needs-prompt ${noPrompt}><ha-icon icon="mdi:playlist-plus"></ha-icon>Add to playlist</button>`;
+    } else if (d.result && !d.busy) {
+      actions = `
+        <button class="btn" data-dlg="ai-generate" data-needs-prompt ${noPrompt}><ha-icon icon="mdi:refresh"></ha-icon>Try again</button>
+        <span class="grow"></span>
+        <button class="btn" data-dlg="cancel">Close</button>
+        <button class="btn" data-dlg="ai-add" data-show="0"><ha-icon icon="mdi:playlist-plus"></ha-icon>Add</button>
+        <button class="btn primary" data-dlg="ai-add" data-show="1"><ha-icon icon="mdi:monitor-arrow-down"></ha-icon>Add &amp; show</button>`;
+    } else {
+      actions = `
+        <span class="grow"></span>
+        <button class="btn" data-dlg="cancel" ${busy}>Cancel</button>
+        <button class="btn primary" data-dlg="ai-generate" data-needs-prompt ${noPrompt}><ha-icon icon="mdi:creation"></ha-icon>${restyle ? "Restyle" : "Generate"}</button>`;
+    }
+    return `
+      <h2>${restyle ? "Restyle with AI" : "Create with AI"}</h2>
+      ${modeSeg}
+      ${source}
+      <label class="field"><span>${restyle ? "How should it look?" : "Describe the image"}</span>
+        <textarea rows="3" data-dlg-input="prompt" placeholder="${restyle ? "e.g. as a hand-painted Edwardian Christmas card" : "e.g. a cosy cottage in a snowy forest at dusk"}" ${busy}>${esc(d.prompt)}</textarea></label>
+      <div class="ideas">${ideas.map(([label], i) => `<button class="chip" data-dlg="ai-idea" data-index="${i}" ${busy}>${esc(label)}</button>`).join("")}</div>
+      ${d.mode === "prompt" ? `<p class="hint">Prompts can use templates, filled in each time: <code>{{ states('weather.home') }}</code>, <code>{{ now().strftime('%A') }}</code>…</p>` : ""}
+      <div class="row wrap">
+        ${playlistSelect}
+        ${d.mode === "prompt" && !d.playlistId ? `<label class="field"><span>New image every</span><select data-dlg="ai-interval">${this._intervalOptions(d.interval)}</select></label>` : ""}
+      </div>
+      <div class="row wrap">
+        ${entities.length > 1 ? `<label class="field grow"><span>AI</span><select data-dlg="ai-entity" ${busy}>${this._aiEntityOptions(d.entity)}</select></label>` : `<span class="sub grow">Using ${esc(entities[0].name)}</span>`}
+        <label class="check-row" title="Asks for bold colours, strong contrast and simple shapes, which suit e-paper"><input type="checkbox" data-dlg="ai-epaper" ${d.epaper ? "checked" : ""} ${busy}>E-paper friendly</label>
+        <label class="field"><span>Title</span><input type="text" data-dlg-input="title" value="${esc(d.title)}" placeholder="Optional" ${busy}></label>
+      </div>
+      ${restyle && !canAttach ? `<div class="status warn">None of your AIs accept photos, so restyling isn't available.</div>` : ""}
+      ${resultHtml}
+      <div class="dialog-actions">${actions}</div>`;
+  }
+
+  async _aiPlaylistId(d) {
+    if (d.playlistId) return d.playlistId;
+    const name = String(d.newName || "").trim() || "AI art";
+    const playlist = await this._ws("playlist/create", { name, interval: d.mode === "prompt" ? Number(d.interval) : 60 });
+    d.playlistId = playlist.id;
+    return playlist.id;
+  }
+
+  async _aiAction(action, el) {
+    const d = this._dialog;
+    const screen = this._screen;
+    if (action === "ai-mode") {
+      d.mode = el.dataset.value;
+      d.result = null;
+      d.error = null;
+      this._renderDialog();
+    } else if (action === "ai-idea") {
+      const list = d.mode === "restyle" ? RESTYLE_PRESETS : AI_IDEAS.map((t) => [t, t]);
+      const [label, text] = list[Number(el.dataset.index)];
+      d.prompt = text;
+      if (d.mode === "restyle" && !d.title) d.title = `${String(d.sourceTitle).replace(/\.(jpe?g|png|webp|gif|bmp|tiff?)$/i, "")} – ${label}`;
+      this._renderDialog();
+    } else if (action === "ai-generate") {
+      d.busy = true;
+      d.error = null;
+      this._renderDialog();
+      try {
+        d.result = await this._hass.callWS({
+          type: `${DOMAIN}/ai/generate`,
+          prompt: d.prompt,
+          entity_id: d.entity || null,
+          device_id: screen?.device_id || null,
+          source: d.mode === "restyle" ? d.source : null,
+          epaper: d.epaper,
+          title: d.title || null,
+        });
+      } catch (err) {
+        d.error = err.message || String(err);
+      }
+      d.busy = false;
+      if (this._dialog === d) this._renderDialog();
+    } else if (action === "ai-add" && d.result) {
+      const show = el.dataset.show === "1";
+      d.busy = true;
+      this._renderDialog();
+      try {
+        const playlistId = await this._aiPlaylistId(d);
+        const [item] = await this._ws("playlist/add_items", { playlist_id: playlistId, items: [{ media_content_id: d.result.media_content_id, media_content_type: d.result.media_content_type, title: d.result.title }] });
+        if (show && screen) await this._ws("screen/show", { device_id: screen.device_id, playlist_id: playlistId, item_id: item.id });
+        this._ui.editPlaylistId = playlistId;
+        this._ui.tab = "playlist";
+        this._closeDialog(null);
+        this._toast(`Added “${d.result.title}”`);
+      } catch (err) {
+        d.busy = false;
+        if (this._dialog === d) this._renderDialog();
+      }
+    } else if (action === "ai-add-prompt") {
+      d.busy = true;
+      this._renderDialog();
+      try {
+        const newPlaylist = !d.playlistId;
+        const playlistId = await this._aiPlaylistId(d);
+        await this._ws("ai/add_prompt", { playlist_id: playlistId, prompt: d.prompt, title: d.title || null, entity_id: d.entity || null, epaper: d.epaper });
+        this._ui.editPlaylistId = playlistId;
+        this._ui.tab = "playlist";
+        this._closeDialog(null);
+        if (newPlaylist && screen && (await this._confirm("Show it now?", `Start the new AI playlist on ${screen.name}? A first image will be generated now.`, "Show now"))) {
+          await this._ws("screen/set_playlist", { device_id: screen.device_id, playlist_id: playlistId, show: true });
+        } else this._toast("AI prompt added");
+      } catch (err) {
+        d.busy = false;
+        if (this._dialog === d) this._renderDialog();
+      }
+    }
   }
 
   async _saveImageSettings(changes) {
@@ -1188,8 +1524,26 @@ class OpenDisplayGalleryCard extends HTMLElement {
       }
       return;
     }
+    if (d.type === "ai") {
+      await this._aiAction(action, el);
+      return;
+    }
     if (d.type === "image") {
       if (action === "fit") await this._saveImageSettings({ fit: el.dataset.value });
+      else if (action === "preset-epaper") await this._saveImageSettings({ ...EPAPER_PRESET });
+      else if (action === "preset-none") await this._saveImageSettings({ ...ADJUST_DEFAULTS });
+      else if (action === "restyle") {
+        this._openAiDialog({ playlistId: d.playlistId, mode: "restyle", source: d.item.media_content_id, sourceTitle: d.item.title, fit: d.fit, rotation: d.rotation });
+      } else if (action === "save-prompt") {
+        const prompt = String(d.prompt ?? d.item.prompt).trim();
+        if (!prompt) return;
+        await this._ws("playlist/update_item", { playlist_id: d.playlistId, item_id: d.itemId, prompt });
+        d.item = { ...d.item, prompt };
+        this._toast("Prompt saved: the next image will use it");
+      } else if (action === "keep-ai") {
+        const kept = await this._ws("ai/keep", { media_content_id: d.item.media_content_id, playlist_id: d.playlistId });
+        this._toast(`Saved “${kept.title}” to the playlist`);
+      }
       else if (action === "rotation") await this._saveImageSettings({ rotation: Number(el.dataset.value) });
       else if (action === "show") {
         this._closeDialog(null);
@@ -1216,8 +1570,28 @@ class OpenDisplayGalleryCard extends HTMLElement {
       else if (ev.target.dataset.dlg === "page-view") this._pickView(ev.target.value);
       return;
     }
-    if (d?.type === "image" && ev.target.dataset.dlg === "dither") {
-      await this._saveImageSettings({ dither_mode: ev.target.value || null });
+    const key = ev.target.dataset.dlg;
+    if (d?.type === "ai") {
+      // Text fields also fire "change" when they lose focus, possibly while the
+      // dialog is being re-rendered: only selects and checkboxes re-render.
+      if (key === "ai-playlist") d.playlistId = ev.target.value;
+      else if (key === "ai-entity") d.entity = ev.target.value;
+      else if (key === "ai-epaper") d.epaper = ev.target.checked;
+      else if (key === "ai-interval") d.interval = Number(ev.target.value);
+      else return;
+      this._renderDialog();
+      return;
+    }
+    if (d?.type !== "image") return;
+    if (key === "dither") await this._saveImageSettings({ dither_mode: ev.target.value || null });
+    else if (key === "auto-levels") await this._saveImageSettings({ auto_levels: ev.target.checked });
+    else if (ev.target.dataset.adjust) await this._saveImageSettings({ [ev.target.dataset.adjust]: Number(ev.target.value) });
+    else if (key === "item-epaper") {
+      await this._ws("playlist/update_item", { playlist_id: d.playlistId, item_id: d.itemId, epaper: ev.target.checked });
+      d.item = { ...d.item, epaper: ev.target.checked };
+    } else if (key === "item-entity") {
+      await this._ws("playlist/update_item", { playlist_id: d.playlistId, item_id: d.itemId, ai_entity_id: ev.target.value || null });
+      d.item = { ...d.item, ai_entity_id: ev.target.value || null };
     }
   }
 }
@@ -1410,6 +1784,33 @@ const STYLES = `
   .page-tile { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px 8px 34px; box-sizing: border-box; color: var(--primary-color); background: linear-gradient(135deg, rgba(var(--rgb-primary-color, 3,169,244), .08), rgba(var(--rgb-primary-color, 3,169,244), .18)); }
   .page-tile ha-icon { --mdc-icon-size: 40px; }
   .page-tile span { font-size: 11px; color: var(--secondary-text-color); word-break: break-all; text-align: center; line-height: 1.2; max-height: 2.4em; overflow: hidden; }
+  .tile img.over, .frame img.over { position: absolute; inset: 0; }
+  .frame.original { position: relative; }
+  .ai-tile { color: var(--accent-color, #9c27b0); }
+  .ai-badge, .adj-badge { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); color: #fff; --mdc-icon-size: 14px; }
+  .adj-badge { right: 32px; }
+  .tile.ai .live { right: 32px; }
+  .dialog textarea { font: inherit; font-size: 1rem; color: var(--primary-text-color); background: var(--card-background-color, var(--secondary-background-color)); border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; width: 100%; box-sizing: border-box; resize: vertical; }
+  .dialog.ai { width: min(760px, 100%); }
+  .ideas { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ideas .chip { font-size: .8rem; }
+  .seg.wide { align-self: flex-start; }
+  .seg button ha-icon { --mdc-icon-size: 18px; margin-right: 4px; vertical-align: -3px; }
+  .check-row { display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--primary-text-color); }
+  .restyle-source { display: flex; gap: 12px; align-items: center; }
+  .restyle-source img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; opacity: 0; transition: opacity .25s; }
+  .restyle-source img.loaded { opacity: 1; }
+  details.adjust { border: 1px solid var(--divider-color); border-radius: 12px; padding: 8px 12px; display: flex; flex-direction: column; gap: 10px; }
+  details.adjust[open] { padding-bottom: 12px; }
+  details.adjust summary { cursor: pointer; display: flex; align-items: center; gap: 6px; font-weight: 500; list-style: none; }
+  details.adjust summary::-webkit-details-marker { display: none; }
+  details.adjust > * + * { margin-top: 10px; }
+  .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
+  @media (max-width: 600px) { .sliders { grid-template-columns: 1fr; } }
+  .slider { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--secondary-text-color); }
+  .slider span { width: 78px; }
+  .slider output { width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
+  .link.small { font-size: .8rem; display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; --mdc-icon-size: 16px; }
   .row.center, .hint.center { justify-content: center; text-align: center; }
   .dialog.page input[type="text"], .dialog.page input[type="number"] { width: 100%; box-sizing: border-box; }
   .preview-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: center; }

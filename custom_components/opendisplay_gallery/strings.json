@@ -94,6 +94,12 @@
         "kindle": "Lovelace Kindle Screensaver app (numbered pages)",
         "url": "Custom URL"
       }
+    },
+    "preset": {
+      "options": {
+        "epaper": "Optimise for e-paper",
+        "none": "No adjustments"
+      }
     }
   },
   "services": {
@@ -254,6 +260,104 @@
         "shuffle": {
           "name": "Shuffle",
           "description": "Play in random order."
+        }
+      }
+    },
+    "generate_image": {
+      "name": "Generate AI image",
+      "description": "Generate an image with any AI set up in Home Assistant, or restyle a photo, and save it to the media library.",
+      "fields": {
+        "prompt": {
+          "name": "Prompt",
+          "description": "What the image should show. Templates are allowed."
+        },
+        "ai_entity_id": {
+          "name": "AI",
+          "description": "AI Task entity that generates the image. Leave empty to use the one chosen in Settings → AI Task."
+        },
+        "device_id": {
+          "name": "Screen",
+          "description": "Shape the image for this screen (and show it there with Show now)."
+        },
+        "restyle_image": {
+          "name": "Restyle photo",
+          "description": "A photo for the AI to restyle using the prompt, e.g. as an Edwardian Christmas card."
+        },
+        "playlist": {
+          "name": "Playlist",
+          "description": "Add the new image to this playlist (name or id)."
+        },
+        "show_now": {
+          "name": "Show now",
+          "description": "Show the new image on the screen straight away."
+        },
+        "optimise_for_epaper": {
+          "name": "Optimise for e-paper",
+          "description": "Ask the AI for bold colours, strong contrast and simple shapes, which suit e-paper screens."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Name for the new image."
+        }
+      }
+    },
+    "add_ai_prompt": {
+      "name": "Add AI prompt to playlist",
+      "description": "Add an AI prompt to a playlist: each time it comes up, a fresh image is generated from it.",
+      "fields": {
+        "playlist": {
+          "name": "Playlist",
+          "description": "Playlist name or id."
+        },
+        "prompt": {
+          "name": "Prompt",
+          "description": "What each image should show. Templates are allowed, and are filled in each time an image is made."
+        },
+        "title": {
+          "name": "Title",
+          "description": "Name shown in the playlist."
+        },
+        "ai_entity_id": {
+          "name": "AI",
+          "description": "AI Task entity that generates the image. Leave empty to use the one chosen in Settings → AI Task."
+        },
+        "optimise_for_epaper": {
+          "name": "Optimise for e-paper",
+          "description": "Ask the AI for bold colours, strong contrast and simple shapes, which suit e-paper screens."
+        }
+      }
+    },
+    "adjust_image": {
+      "name": "Adjust photo",
+      "description": "Tune a photo before it's sent: auto levels, brightness, contrast, saturation and sharpness (1 = unchanged).",
+      "fields": {
+        "image": {
+          "name": "Image",
+          "description": "The image to adjust."
+        },
+        "preset": {
+          "name": "Preset",
+          "description": "Start from a preset; other fields given here are applied on top."
+        },
+        "auto_levels": {
+          "name": "Auto levels",
+          "description": "Stretch the photo's tones to the full range."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "1 is unchanged; higher is brighter."
+        },
+        "contrast": {
+          "name": "Contrast",
+          "description": "1 is unchanged; higher adds contrast."
+        },
+        "saturation": {
+          "name": "Saturation",
+          "description": "1 is unchanged; higher gives stronger colours."
+        },
+        "sharpness": {
+          "name": "Sharpness",
+          "description": "1 is unchanged; higher sharpens."
         }
       }
     }

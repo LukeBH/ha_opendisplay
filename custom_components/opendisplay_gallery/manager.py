@@ -19,8 +19,12 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
+from . import ai
 from .compat import device_entry_ids
 from .const import (
+    AI_CONTENT_TYPE,
+    AI_ITEM_KEYS,
+    AI_PREFIX,
     DOMAIN,
     EVENT_IMAGE_SHOWN,
     EVENT_UPLOAD_FAILED,
@@ -28,13 +32,16 @@ from .const import (
     OPENDISPLAY_DOMAIN,
     RETRY_DELAY_SECONDS,
     SIGNAL_SCREENS_ADDED,
+    STAGE_GENERATING,
+    STAGE_RENDERING,
+    STAGE_SENDING,
     SIGNAL_STATE_UPDATED,
     STARTUP_DELAY_SECONDS,
     STATUS_ERROR,
     STATUS_IDLE,
     STATUS_UPLOADING,
 )
-from .media import MediaHelper, render_size
+from .media import MediaHelper, has_adjustments, normalize_adjust, render_size
 from .renderer import is_dashboard
 from .store import GalleryStore, new_id
 
@@ -48,6 +55,7 @@ class ScreenRuntime:
     """Non-persistent state for a screen."""
 
     status: str = STATUS_IDLE
+    stage: str | None = None
     error: str | None = None
     pending: dict[str, Any] | None = None
     generation: int = 0
@@ -215,6 +223,7 @@ class GalleryManager:
             "color_scheme": info.color_scheme,
             "available": self.screen_available(device_id),
             "status": runtime.status,
+            "stage": runtime.stage,
             "error": runtime.error,
             "pending": runtime.pending,
             "current": screen["current"],
@@ -256,6 +265,10 @@ class GalleryManager:
             "screens": [self.screen_state(d) for d in self.runtime],
             "playlists": list(self.store.playlists.values()),
             "images": self.store.images,
+            "ai": {
+                "entities": ai.image_entities(self.hass),
+                "preferred": ai.preferred_entity(self.hass),
+            },
             "renderer": {
                 "type": self.media.renderer.config.kind if self.media.renderer else None,
                 "url": self.media.renderer.config.url if self.media.renderer else None,
@@ -300,9 +313,10 @@ class GalleryManager:
             and current.get("item_id") == item["id"]
             and current.get("media_content_id") == item["media_content_id"]
             and not is_dashboard(item["media_content_id"])
+            and not ai.is_ai(item["media_content_id"])
         ):
             # Single-image playlist: don't wear the battery re-sending the same image.
-            # (A dashboard page is re-rendered and re-sent: its content changes.)
+            # (A dashboard page is re-rendered and an AI prompt makes a new image.)
             self._schedule_advance(device_id)
             self.notify()
             return
@@ -427,6 +441,7 @@ class GalleryManager:
             "title": item.get("title"),
             "playlist_id": playlist_id,
             "item_id": item["id"],
+            **{k: item[k] for k in AI_ITEM_KEYS if k in item},
         }
 
     @callback
@@ -445,6 +460,7 @@ class GalleryManager:
             or ("none" if is_dashboard(target["media_content_id"]) else screen["dither_mode"]),
             "refresh_mode": screen["refresh_mode"],
             "tone_compression": screen.get("tone_compression"),
+            "adjust": normalize_adjust(image),
         }
 
     @callback
@@ -474,6 +490,7 @@ class GalleryManager:
             runtime.retry_target = None
         runtime.pending = target
         runtime.status = STATUS_UPLOADING
+        runtime.stage = None
         runtime.error = None
         if runtime.unsub_timer:
             runtime.unsub_timer()
@@ -493,16 +510,29 @@ class GalleryManager:
             "media_content_type": target["media_content_type"],
         }
         rendered: str | None = None
-        if is_dashboard(target["media_content_id"]):
-            try:
+        try:
+            if is_dashboard(target["media_content_id"]):
+                self._set_stage(device_id, STAGE_RENDERING)
                 rendered = await self._async_render(device_id, target, settings)
-            except Exception as err:  # noqa: BLE001 - surface any failure in the UI
-                if generation == runtime.generation:
-                    self._handle_failure(device_id, target, err)
-                return
+            elif ai.is_ai(target["media_content_id"]):
+                self._set_stage(device_id, STAGE_GENERATING)
+                rendered = await self._async_generate(device_id, target, settings)
             if generation != runtime.generation:
                 return
-            image = {"media_content_id": rendered, "media_content_type": "image/png"}
+            if rendered:
+                image = {"media_content_id": rendered, "media_content_type": "image/png"}
+            if has_adjustments(settings["adjust"]):
+                adjusted = await self.media.async_save_adjusted(
+                    device_id, image["media_content_id"], settings["adjust"]
+                )
+                image = {"media_content_id": adjusted, "media_content_type": "image/png"}
+        except Exception as err:  # noqa: BLE001 - surface any failure in the UI
+            if generation == runtime.generation:
+                self._handle_failure(device_id, target, err)
+            return
+        if generation != runtime.generation:
+            return
+        self._set_stage(device_id, STAGE_SENDING)
         data: dict[str, Any] = {
             "device_id": device_id,
             "image": image,
@@ -529,6 +559,7 @@ class GalleryManager:
 
         screen = self.store.screen(device_id)
         runtime.status = STATUS_IDLE
+        runtime.stage = None
         runtime.pending = None
         runtime.retries = 0
         runtime.retry_target = None
@@ -559,6 +590,146 @@ class GalleryManager:
         data = await self.media.async_render_dashboard(target["media_content_id"], size)
         return await self.media.async_save_render(device_id, data)
 
+    async def _async_generate(
+        self, device_id: str, target: dict[str, Any], settings: dict[str, Any]
+    ) -> str:
+        """Generate a fresh image for an AI prompt item; return the saved image's id."""
+        prompt = (target.get("prompt") or "").strip()
+        if not prompt:
+            raise HomeAssistantError("This AI item has no prompt")
+        info = self.media.screen_info(device_id)
+        width, height = render_size(info, settings["rotation"], settings["mount_rotation"])
+        instructions = ai.compose_instructions(
+            ai.render_prompt(self.hass, prompt),
+            width=width,
+            height=height,
+            color_scheme=info.color_scheme,
+            epaper=target.get("epaper", True),
+        )
+        data, _ = await ai.async_generate(
+            self.hass,
+            entity_id=target.get("ai_entity_id"),
+            instructions=instructions,
+            task_name=target.get("title") or prompt,
+        )
+        return await self.media.async_save_ai_latest(target["media_content_id"], data)
+
+    async def async_generate_image(
+        self,
+        prompt: str,
+        *,
+        entity_id: str | None = None,
+        device_id: str | None = None,
+        source: str | None = None,
+        epaper: bool = True,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Generate (or, with a source photo, restyle) one image and save it.
+
+        Returns a playlist item for the saved image. The screen, when given,
+        sets the image's shape and the colours the AI is told about.
+        """
+        prompt = (prompt or "").strip()
+        if not prompt:
+            raise ServiceValidationError("Describe the image to generate")
+        width = height = None
+        scheme = None
+        if device_id:
+            self.require_screen(device_id)
+            info = self.media.screen_info(device_id)
+            mount = self.mount_rotation(device_id)
+            width, height = render_size(info, mount, mount)
+            scheme = info.color_scheme
+        attachment = None
+        if source:
+            if is_dashboard(source):
+                raise ServiceValidationError("A dashboard page can't be restyled")
+            attachment = {
+                "media_content_id": await self.media.async_ai_source(source),
+                "media_content_type": "image/jpeg",
+            }
+        instructions = ai.compose_instructions(
+            ai.render_prompt(self.hass, prompt),
+            width=width,
+            height=height,
+            color_scheme=scheme,
+            epaper=epaper,
+            restyle=bool(source),
+        )
+        data, response = await ai.async_generate(
+            self.hass,
+            entity_id=entity_id,
+            instructions=instructions,
+            task_name=title or prompt,
+            attachment=attachment,
+        )
+        item = await self.media.async_save_generated(title or prompt, data)
+        if source:
+            # A restyled photo keeps the original's fit and rotation.
+            original = self.store.image_settings(source)
+            self.store.set_image_settings(
+                item["media_content_id"], fit=original["fit"], rotation=original["rotation"]
+            )
+        return {**item, "revised_prompt": response.get("revised_prompt")}
+
+    async def async_keep_ai_image(
+        self, media_content_id: str, title: str | None = None
+    ) -> dict[str, Any]:
+        """Copy the latest image of an AI prompt item to the AI images folder."""
+        if not ai.is_ai(media_content_id):
+            raise ServiceValidationError("That isn't an AI prompt item")
+        try:
+            image = await self.media.async_load(media_content_id)
+        except HomeAssistantError as err:
+            raise ServiceValidationError("This AI item hasn't made an image yet") from err
+        name = title or self._ai_title(media_content_id) or "AI image"
+        item = await self.media.async_save_generated(name, image)
+        settings = self.store.image_settings(media_content_id)
+        self.store.set_image_settings(
+            item["media_content_id"],
+            **{k: v for k, v in settings.items() if k != "dither_mode" or v},
+        )
+        return item
+
+    @callback
+    def _ai_title(self, media_content_id: str) -> str | None:
+        for playlist in self.store.playlists.values():
+            for item in playlist["items"]:
+                if item["media_content_id"] == media_content_id:
+                    return item.get("title")
+        return None
+
+    @callback
+    def new_ai_item(
+        self,
+        prompt: str,
+        *,
+        title: str | None = None,
+        entity_id: str | None = None,
+        epaper: bool = True,
+    ) -> dict[str, Any]:
+        """A playlist item that generates a fresh image from a prompt each time."""
+        prompt = (prompt or "").strip()
+        if not prompt:
+            raise ServiceValidationError("Describe the image to generate")
+        item: dict[str, Any] = {
+            "media_content_id": f"{AI_PREFIX}{new_id()}",
+            "media_content_type": AI_CONTENT_TYPE,
+            "title": (title or ai.plain_title(prompt))[:80],
+            "prompt": prompt,
+            "epaper": epaper,
+        }
+        if entity_id:
+            item["ai_entity_id"] = entity_id
+        return item
+
+    @callback
+    def _set_stage(self, device_id: str, stage: str) -> None:
+        runtime = self.runtime[device_id]
+        if runtime.stage != stage:
+            runtime.stage = stage
+            self.notify()
+
     @callback
     def _handle_failure(self, device_id: str, target: dict[str, Any], err: Exception) -> None:
         runtime = self.runtime[device_id]
@@ -570,6 +741,7 @@ class GalleryManager:
             message,
         )
         runtime.status = STATUS_ERROR
+        runtime.stage = None
         runtime.error = message
         runtime.pending = None
         self.hass.bus.async_fire(
