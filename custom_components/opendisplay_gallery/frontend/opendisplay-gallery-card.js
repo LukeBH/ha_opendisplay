@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.6.1";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -403,7 +403,12 @@ class OpenDisplayGalleryCard extends HTMLElement {
     }
     const screen = this._screen;
     const showTabs = !this._config.device_id && screens.length > 1;
-    return `
+    // After an update, a browser that hasn't reloaded still runs the old card.
+    const outdated = this._state.version && this._state.version !== CARD_VERSION
+      ? `<div class="status error"><ha-icon icon="mdi:refresh"></ha-icon><span>OpenDisplay Gallery was updated to ${esc(this._state.version)}. Reload this page to use the new card (this one is ${CARD_VERSION}).</span>
+          <button class="btn" data-action="reload">Reload</button></div>`
+      : "";
+    return `${outdated}
       <div class="header">
         <h1>${esc(title)}</h1>
         ${showTabs ? `<div class="screen-tabs">${screens
@@ -728,6 +733,9 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const screen = this._screen;
     const deviceId = screen?.device_id;
     switch (action) {
+      case "reload":
+        location.reload();
+        break;
       case "screen":
         this._ui.screenId = el.dataset.id;
         this._ui.editPlaylistId = null;

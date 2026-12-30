@@ -16,6 +16,7 @@ from .const import (
     FIT_MODES,
     REFRESH_MODES,
     ROTATIONS,
+    VERSION,
 )
 from .manager import GalleryManager
 
@@ -122,6 +123,7 @@ def ws_subscribe(
     def _payload() -> dict[str, Any]:
         return {
             **manager.full_state(),
+            "version": VERSION,
             "options": {
                 "fit_modes": FIT_MODES,
                 "dither_modes": DITHER_MODES,
