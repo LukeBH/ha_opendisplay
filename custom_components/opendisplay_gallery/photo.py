@@ -4,7 +4,8 @@ The look is a tone and colour treatment, worked out on a Seeed 7.3" Spectra 6
 panel (the "Edwardian Christmas" settings are the defaults):
 
 1. Tone, in CIELAB lightness: levels (black and white points), a brightness
-   lift and midtone curve, local contrast and sharpening, a white ceiling just
+   lift (chosen from the photo's own brightness, unless set by hand) and
+   midtone curve, local contrast and sharpening, a white ceiling just
    below paper white, and colour that follows the brightness lift.
 2. Colour: pinks, burgundies and purples are pushed towards the panel's red,
    and yellow/blue (and to a lesser degree red/green) is reduced in the
@@ -24,6 +25,7 @@ from PIL import Image
 
 # name: (default, minimum, maximum)
 PARAMS: dict[str, tuple[float, float, float]] = {
+    "auto_lift": (1.0, 0.0, 1.0),  # 1 = choose the lift from the photo, 0 = use "lift"
     "lift": (2.8, 1.0, 4.0),  # brightness; 1 = none, 2.8 suits a very dark photo
     "midtones": (0.87, 0.5, 1.5),  # extra midtone lift (gamma); 1 = none
     "black_point": (0.03, 0.0, 0.3),  # lightness mapped to black (0-1)
@@ -41,6 +43,11 @@ LOCAL_CONTRAST_RADIUS = 14
 SHARPEN_RADIUS = 1.0
 WHITE_CEILING = 0.97
 MAX_CHROMA_BOOST = 1.7
+# Automatic lift brings the photo's median lightness (after levels) to this,
+# which gives the hand-tuned 2.8 for a very dark photo (median lightness ~25)
+# and next to no lift for a well exposed one.
+AUTO_LIFT_TARGET = 0.6
+SWITCHES = ("auto_lift",)  # on/off settings: 0 or 1
 
 
 # ------------------------------------------------------------------ settings
@@ -60,7 +67,8 @@ def normalize_optimise(value: Any) -> dict[str, float] | None:
             number = float(given.get(name, default))
         except (TypeError, ValueError):
             number = default
-        result[name] = round(min(high, max(low, number)), 4)
+        number = min(high, max(low, number))
+        result[name] = float(round(number)) if name in SWITCHES else round(number, 4)
     return result
 
 
@@ -169,13 +177,45 @@ def _scale_for(image: Image.Image, frame: tuple[int, int], fit: str) -> Image.Im
     return image.resize(size, Image.Resampling.LANCZOS)
 
 
-def _tone(lab: np.ndarray, o: dict[str, float]) -> np.ndarray:
-    lightness = np.clip(
+def auto_lift(lightness: np.ndarray, midtones: float) -> float:
+    """The lift that brings the median lightness (0-1, after levels) to the target.
+
+    Solves (1 - (1 - median) ** lift) ** midtones = target for lift.
+    """
+    _, low, high = PARAMS["lift"]
+    median = float(np.median(lightness))
+    if median >= 1.0:
+        return low
+    if median <= 0.0:
+        return high
+    reach = 1 - AUTO_LIFT_TARGET ** (1 / max(midtones, 0.01))
+    if reach <= 0:
+        return high
+    return round(min(high, max(low, np.log(reach) / np.log(1 - median))), 2)
+
+
+def _levels(lab: np.ndarray, o: dict[str, float]) -> np.ndarray:
+    return np.clip(
         (lab[..., 0] / 100 - o["black_point"]) / max(o["white_point"] - o["black_point"], 0.01),
         0.0,
         1.0,
     )
-    t = (1 - (1 - lightness) ** o["lift"]) ** o["midtones"]
+
+
+def chosen_lift(image: Image.Image, frame: tuple[int, int], fit: str, optimise: dict[str, float]) -> float:
+    """The lift the look uses for this photo (the automatic one, or the setting)."""
+    if not optimise.get("auto_lift"):
+        return optimise["lift"]
+    image = prepare(image, frame, fit, None, None)
+    image.thumbnail((200, 200))
+    lab = rgb_to_lab(np.asarray(image, dtype=np.float64) / 255.0)
+    return auto_lift(_levels(lab, optimise), optimise["midtones"])
+
+
+def _tone(lab: np.ndarray, o: dict[str, float]) -> np.ndarray:
+    lightness = _levels(lab, o)
+    lift = auto_lift(lightness, o["midtones"]) if o.get("auto_lift") else o["lift"]
+    t = (1 - (1 - lightness) ** lift) ** o["midtones"]
     t = t + o["local_contrast"] * (t - gaussian_blur(t, LOCAL_CONTRAST_RADIUS))
     t = t + o["sharpen"] * (t - gaussian_blur(t, SHARPEN_RADIUS))
     t = np.clip(t, 0.0, 1.0) * WHITE_CEILING

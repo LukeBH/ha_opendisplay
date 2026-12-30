@@ -31,8 +31,8 @@ def _pixels(image: Image.Image) -> np.ndarray:
 @pytest.mark.parametrize(
     ("settings", "expected"),
     [
-        (True, "photo_expected.png"),
-        ({"lift": 1.6, "red_shift": 0}, "photo_expected_no_red_shift.png"),
+        ({"auto_lift": 0}, "photo_expected.png"),
+        ({"auto_lift": 0, "lift": 1.6, "red_shift": 0}, "photo_expected_no_red_shift.png"),
     ],
 )
 def test_matches_reference(settings, expected: str) -> None:
@@ -41,6 +41,33 @@ def test_matches_reference(settings, expected: str) -> None:
     result = photo.prepare(source, source.size, "cover", photo.normalize_optimise(settings), None)
     diff = np.abs(_pixels(result) - _pixels(Image.open(FIXTURES / expected)))
     assert diff.max() <= 1
+
+
+def test_auto_lift() -> None:
+    """Automatic lift gives a dark photo a lot of lift and a bright one little."""
+    settings = photo.normalize_optimise(True)
+    assert settings["auto_lift"] == 1.0
+    frame = (200, 120)
+
+    def lift_for(level: int) -> float:
+        rng = np.random.default_rng(1)
+        noise = rng.normal(level, 20, (120, 200, 3)).clip(0, 255).astype("uint8")
+        return photo.chosen_lift(Image.fromarray(noise), frame, "cover", settings)
+
+    dark, normal = lift_for(60), lift_for(130)
+    assert 2.3 <= dark <= 3.3  # about the hand-tuned 2.8 for a very dark photo
+    assert normal < 1.4
+    assert photo.chosen_lift(Image.new("RGB", (10, 10)), frame, "cover", settings) == 4.0
+    assert photo.chosen_lift(Image.new("RGB", (10, 10), "white"), frame, "cover", settings) == 1.0
+    fixed = {**settings, "auto_lift": 0.0, "lift": 1.7}
+    assert photo.chosen_lift(Image.new("RGB", (10, 10)), frame, "cover", fixed) == 1.7
+
+    # The automatic look matches the look with that lift set by hand.
+    source = Image.open(FIXTURES / "photo_input.png")
+    chosen = photo.chosen_lift(source, source.size, "cover", settings)
+    auto = photo.prepare(source, source.size, "cover", settings, None)
+    by_hand = photo.prepare(source, source.size, "cover", {**fixed, "lift": chosen}, None)
+    assert np.abs(_pixels(auto) - _pixels(by_hand)).mean() < 1.5
 
 
 def test_colour_conversion() -> None:
@@ -99,6 +126,10 @@ def test_old_sliders_migrate() -> None:
     }
     assert _migrate_image({"brightness": 1.0, "auto_levels": False}) == {}
     assert _migrate_image({"rotation": 90}) == {"rotation": 90}
+    # Optimised before automatic lift: keeps the lift that was set.
+    before = {**photo.DEFAULTS, "lift": 2.1}
+    del before["auto_lift"]
+    assert _migrate_image({"optimise": before})["optimise"]["auto_lift"] == 0.0
 
 
 # ----------------------------------------------------------- in the gallery
@@ -117,6 +148,7 @@ async def test_optimised_photo_is_sent(
     _, call = await _ws(hass_ws_client, hass)
     state = await _state(hass_ws_client, hass)
     assert state["options"]["optimise"]["lift"] == [2.8, 1.0, 4.0]
+    assert state["options"]["optimise"]["auto_lift"] == [1.0, 0.0, 1.0]
     settings = await call(
         "image/update", media_content_id=media_id("green"), optimise=True, focus=[0.2, 0.5]
     )
@@ -135,6 +167,9 @@ async def test_optimised_photo_is_sent(
     assert prepared.size == (800, 480)  # cropped to the screen's shape and scaled for it
     state = await _state(hass_ws_client, hass)
     assert state["screens"][0]["current"]["applied"]["optimise"]["lift"] == 2.8
+    # The card shows the lift that automatic lift picks.
+    chosen = await call("image/lift", device_id=screen.id, media_content_id=media_id("green"))
+    assert 1.0 <= chosen["lift"] <= 4.0
 
     client = await hass_client()
     base = {"device_id": screen.id, "media_content_id": media_id("green"), "dither_mode": "none"}
@@ -159,6 +194,7 @@ async def test_optimised_photo_is_sent(
     state = await _state(hass_ws_client, hass)
     stored = state["images"][media_id("green")]
     assert stored["optimise"]["lift"] == 1.5
+    assert stored["optimise"]["auto_lift"] == 0.0  # a lift given by hand replaces the automatic one
     assert stored["optimise"]["keep_yellow"] == photo.DEFAULTS["keep_yellow"]
     assert stored["focus"] == [0.2, 0.0]
     await hass.services.async_call(
@@ -172,3 +208,40 @@ async def test_optimised_photo_is_sent(
     assert upload_calls[-1].data["image"]["media_content_id"] == media_id("green")
     state = await _state(hass_ws_client, hass)
     assert media_id("green") not in state["images"]
+
+
+async def test_optimise_playlist(
+    hass: HomeAssistant, gallery, screen: dr.DeviceEntry, hass_ws_client
+) -> None:
+    """A whole playlist can be optimised at once; dashboard pages are skipped."""
+    _, call = await _ws(hass_ws_client, hass)
+    state = await _state(hass_ws_client, hass)
+    playlist = state["playlists"][0]
+    photos = [media_id(n) for n in ("red", "green", "blue")]
+    await call(
+        "playlist/add_items",
+        playlist_id=playlist["id"],
+        items=[{"media_content_id": m} for m in photos]
+        + [{"media_content_id": f"{DOMAIN}://dashboard/lovelace/0", "title": "Home"}],
+    )
+    custom = {**photo.DEFAULTS, "auto_lift": 0.0, "lift": 1.9}
+    await call("image/update", media_content_id=photos[0], optimise=custom)
+
+    result = await call("playlist/optimise", playlist_id=playlist["id"], enabled=True)
+    assert result == {"photos": len(photos)}
+    images = (await _state(hass_ws_client, hass))["images"]
+    assert images[photos[0]]["optimise"] == custom  # kept its own settings
+    assert all(images[m]["optimise"] == photo.DEFAULTS for m in photos[1:])
+    assert f"{DOMAIN}://dashboard/lovelace/0" not in images
+
+    response = await hass.services.async_call(
+        DOMAIN, "optimise_playlist", {"playlist": playlist["name"], "reset": True},
+        blocking=True, return_response=True,
+    )
+    assert response == {"photos": len(photos)}
+    images = (await _state(hass_ws_client, hass))["images"]
+    assert images[photos[0]]["optimise"] == photo.DEFAULTS
+
+    await call("playlist/optimise", playlist_id=playlist["id"], enabled=False)
+    images = (await _state(hass_ws_client, hass))["images"]
+    assert not any(m in images for m in photos)

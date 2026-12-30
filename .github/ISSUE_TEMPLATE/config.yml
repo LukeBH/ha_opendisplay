@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: README and troubleshooting
+    url: https://github.com/LukeBH/ha_opendisplay#troubleshooting
+    about: Setup instructions and answers to common problems.

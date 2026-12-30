@@ -1,0 +1,36 @@
+name: Bug report
+description: Something doesn't work as the README describes.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a personal project, built mainly for my own screen, and there's no promise of support (see the note at the top of the README). Please check the README's **Troubleshooting** section first. A clear report with logs makes it much more likely that I can help.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Home Assistant, OpenDisplay Gallery (shown in HACS) and browser.
+      placeholder: "HA 2026.10.4, OpenDisplay Gallery 0.7.0, Chrome"
+    validations:
+      required: true
+  - type: input
+    id: screen
+    attributes:
+      label: Screen model
+      placeholder: Seeed 7.3" Spectra 6
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: From Settings → System → Logs, or a debug log (Settings → Devices & services → OpenDisplay Gallery → ⋮ → Enable debug logging). Remove anything private, such as access tokens.
+      render: text

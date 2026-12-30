@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.6.2";
+const CARD_VERSION = "0.7.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -62,7 +62,7 @@ const isAi = (mcid) => String(mcid || "").startsWith(AI_PREFIX);
 // The e-paper look's settings (ranges and defaults come from the integration).
 const OPTIMISE_GROUPS = [
   ["Tone", [
-    ["lift", "Brightness lift", 0.05, "1 = none. 2.8 suits a very dark photo."],
+    ["lift", "Brightness lift", 0.05, "Automatic picks it from the photo's brightness. 1 = none; 2.8 suits a very dark photo."],
     ["midtones", "Midtones", 0.01, "Lower is brighter; 1 = none."],
     ["local_contrast", "Local contrast", 0.01, "0 = none."],
     ["sharpen", "Sharpening", 0.05, "0 = none."],
@@ -579,9 +579,25 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <input type="file" accept="image/*" multiple hidden class="file-input">
       </div>
       ${this._uploading ? `<div class="status uploading"><div class="spinner small"></div>Uploading ${this._uploading} image${this._uploading > 1 ? "s" : ""}…</div>` : ""}
+      ${this._epaperRowHtml(playlist)}
       ${playlist.items.length
         ? `<div class="grid" data-playlist="${playlist.id}">${items}</div><div class="hint">Drag images to reorder. Drop files here to upload.</div>`
         : `<div class="drop-empty" data-playlist="${playlist.id}"><ha-icon icon="mdi:image-plus"></ha-icon><div>This playlist is empty.</div><small>Upload images, drop files here, add from the media library, add dashboard pages or create images with AI.</small></div>`}`;
+  }
+
+  /** How many of the playlist's photos have the e-paper look, with buttons to change all. */
+  _epaperRowHtml(playlist) {
+    const photos = [...new Set(playlist.items.filter((i) => !isDashboard(i.media_content_id)).map((i) => i.media_content_id))];
+    if (!photos.length) return "";
+    const on = photos.filter((m) => this._imageSettings(m).optimise).length;
+    return `
+      <div class="row wrap epaper-row">
+        <ha-icon icon="mdi:auto-fix"></ha-icon>
+        <span>Optimised for e-paper: <b>${on}</b> of ${photos.length} photo${photos.length === 1 ? "" : "s"}</span>
+        <span class="grow"></span>
+        ${on < photos.length ? `<button class="btn" data-action="optimise-all" data-playlist="${playlist.id}">Optimise all</button>` : ""}
+        ${on ? `<button class="btn" data-action="optimise-none" data-playlist="${playlist.id}">Turn off for all</button>` : ""}
+      </div>`;
   }
 
   _intervalOptions(selected) {
@@ -834,6 +850,18 @@ class OpenDisplayGalleryCard extends HTMLElement {
         const p = this._playlist(el.dataset.playlist);
         const name = await this._prompt("Duplicate playlist", "Name of the copy", `${p.name} copy`);
         if (name) await this._ws("playlist/create", { name, copy_from: p.id });
+        break;
+      }
+      case "optimise-all":
+        await this._ws("playlist/optimise", { playlist_id: el.dataset.playlist, enabled: true });
+        break;
+      case "optimise-none": {
+        const ok = await this._confirm(
+          "Turn off the e-paper look for every photo?",
+          "Photos in this playlist will be sent as they are. Any settings you tuned for them are forgotten.",
+          "Turn off"
+        );
+        if (ok) await this._ws("playlist/optimise", { playlist_id: el.dataset.playlist, enabled: false });
         break;
       }
       case "delete-playlist": {
@@ -1213,6 +1241,29 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const settings = this._imageSettings(item.media_content_id);
     this._dialog = { type: "image", playlistId, itemId, item, ...settings };
     this._renderDialog();
+    this._fetchAutoLift(this._dialog);
+  }
+
+  /** Ask which lift automatic lift picks for this photo, to show it by the slider. */
+  async _fetchAutoLift(d) {
+    if (!d.optimise?.auto_lift || isDashboard(d.item.media_content_id)) return;
+    const o = d.optimise;
+    const key = [d.fit, d.rotation, o.midtones, o.black_point, o.white_point].join("|");
+    if (d.autoLiftKey === key) return;
+    d.autoLiftKey = key;
+    try {
+      const { lift } = await this._ws("image/lift", {
+        device_id: this._screen.device_id, media_content_id: d.item.media_content_id, fit: d.fit, rotation: Number(d.rotation),
+      });
+      if (this._dialog !== d || d.autoLiftKey !== key) return;
+      d.autoLift = lift;
+      const out = this.shadowRoot.querySelector('.dialog-host [data-out="opt-lift"]');
+      const slider = this.shadowRoot.querySelector('.dialog-host input[data-opt="lift"]');
+      if (out) out.textContent = lift.toFixed(2);
+      if (slider && d.optimise?.auto_lift) slider.value = lift;
+    } catch (err) {
+      d.autoLiftKey = null; // e.g. an AI item with no image yet
+    }
   }
 
   _imageDialogHtml(d) {
@@ -1316,6 +1367,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const groups = !on ? "" : OPTIMISE_GROUPS.map(([title, params]) => {
       const sliders = params.filter(([name]) => ranges[name]).map(([name, label, step, hint]) => {
         const [, min, max] = ranges[name];
+        if (name === "lift" && ranges.auto_lift) return this._liftHtml(d, label, min, max, step, hint);
         return this._sliderHtml("opt", name, label, d.optimise[name], min, max, step, null, null, hint);
       }).join("");
       return title === "Levels"
@@ -1331,8 +1383,20 @@ class OpenDisplayGalleryCard extends HTMLElement {
           ${on ? `<button class="btn" data-dlg="optimise-defaults">Default settings</button>` : ""}
         </div>
         ${groups}
-        <p class="hint">The look is applied before the photo is dithered and sent; the original is never changed. The defaults lift dark photos a lot: lower <b>Brightness lift</b> for photos that are already bright.${this._aiEntities.some((e) => e.attachments) && !aiItem ? " To redraw the photo in a new style, use <b>Restyle with AI</b>." : ""}</p>
+        <p class="hint">The look is applied before the photo is dithered and sent; the original is never changed. <b>Auto</b> brightness lift suits most photos: untick it to set the lift yourself.${this._aiEntities.some((e) => e.attachments) && !aiItem ? " To redraw the photo in a new style, use <b>Restyle with AI</b>." : ""}</p>
       </details>`;
+  }
+
+  /** Brightness lift: automatic (chosen from the photo) or set by hand. */
+  _liftHtml(d, label, min, max, step, hint) {
+    const auto = !!d.optimise.auto_lift;
+    const value = auto ? d.autoLift ?? d.optimise.lift : d.optimise.lift;
+    return `
+      <div class="slider" title="${esc(hint)}">
+        <span>${esc(label)} <label class="auto"><input type="checkbox" data-dlg="auto-lift" ${auto ? "checked" : ""}>Auto</label></span>
+        <input type="range" min="${min}" max="${max}" step="${step}" value="${Number(value)}" data-opt="lift" ${auto ? "disabled" : ""}>
+        <output data-out="opt-lift">${auto && d.autoLift === undefined ? "…" : Number(value).toFixed(2)}</output>
+      </div>`;
   }
 
   _sliderHtml(kind, key, label, value, min, max, step, minLabel = null, maxLabel = null, hint = "") {
@@ -1559,6 +1623,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
     Object.assign(d, changes);
     this._renderDialog();
     await this._ws("image/update", { media_content_id: d.item.media_content_id, ...changes });
+    if (d.type === "image") this._fetchAutoLift(d);
   }
 
   async _onDialogClick(ev) {
@@ -1683,6 +1748,13 @@ class OpenDisplayGalleryCard extends HTMLElement {
     if (d?.type !== "image") return;
     if (key === "dither") await this._saveImageSettings({ dither_mode: ev.target.value || null });
     else if (key === "optimise") await this._saveImageSettings({ optimise: ev.target.checked ? this._optimiseDefaults : null });
+    else if (key === "auto-lift") {
+      // Turning it off starts from the lift it had chosen, so the photo doesn't jump.
+      const optimise = ev.target.checked
+        ? { ...d.optimise, auto_lift: 1 }
+        : { ...d.optimise, auto_lift: 0, lift: d.autoLift ?? d.optimise.lift };
+      await this._saveImageSettings({ optimise });
+    }
     else if (ev.target.dataset.opt) await this._saveImageSettings({ optimise: d.optimise });
     else if (ev.target.dataset.focus) await this._saveImageSettings({ focus: d.focus });
     else if (key === "item-epaper") {
@@ -1911,6 +1983,10 @@ const STYLES = `
   details.sub-group summary { cursor: pointer; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--secondary-text-color); }
   details.sub-group .sliders { margin-top: 8px; }
   .slider small { font-size: .75rem; color: var(--secondary-text-color); }
+  .slider label.auto { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; font-size: .8rem; color: var(--secondary-text-color); cursor: pointer; }
+  .slider label.auto input { margin: 0; }
+  .slider input[type="range"]:disabled { opacity: .45; }
+  .epaper-row { align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; background: var(--secondary-background-color); font-size: .9rem; }
   .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
   @media (max-width: 600px) { .sliders { grid-template-columns: 1fr; } }
   .slider { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--secondary-text-color); }

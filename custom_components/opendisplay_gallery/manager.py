@@ -194,6 +194,15 @@ class GalleryManager:
         return self.store.screen(device_id)
 
     @callback
+    def optimise_playlist(self, playlist_id: str, *, enabled: bool, reset: bool = False) -> int:
+        """Turn the e-paper look on or off for a playlist's photos."""
+        playlist = self.store.playlists[playlist_id]
+        count = self.store.optimise_playlist(playlist_id, enabled=enabled, reset=reset)
+        for item in playlist["items"]:
+            self.media.invalidate(item["media_content_id"])
+        self.notify()
+        return count
+
     def require_playlist(self, ref: str) -> dict[str, Any]:
         """Find a playlist by id or name or raise."""
         playlist = self.store.find_playlist(ref)

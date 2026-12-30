@@ -321,6 +321,24 @@
         }
       }
     },
+    "optimise_playlist": {
+      "name": "Optimise playlist for e-paper",
+      "description": "Turn the e-paper look on or off for every photo in a playlist (dashboard pages are skipped). Photos that already have it keep their settings unless you reset them.",
+      "fields": {
+        "playlist": {
+          "name": "Playlist",
+          "description": "Name or id of the playlist."
+        },
+        "enabled": {
+          "name": "Enabled",
+          "description": "Turn the e-paper look on or off."
+        },
+        "reset": {
+          "name": "Reset",
+          "description": "Give every photo the default settings, including those already optimised."
+        }
+      }
+    },
     "optimise_photo": {
       "name": "Optimise photo for e-paper",
       "description": "Turn on the e-paper look for a photo (brighter tones, local contrast, sharpening and colours tuned for Spectra 6 inks) and set its crop position. Settings not given keep their current values.",
@@ -337,9 +355,13 @@
           "name": "Reset",
           "description": "Start from the default settings (and a centred crop) instead of the current ones."
         },
+        "auto_lift": {
+          "name": "Automatic brightness lift",
+          "description": "Choose the brightness lift from the photo's own brightness (default on). Giving a lift turns this off unless you also set it."
+        },
         "lift": {
           "name": "Brightness lift",
-          "description": "1 = none; 2.8 (default) suits a very dark photo."
+          "description": "Used when automatic lift is off. 1 = none; 2.8 suits a very dark photo."
         },
         "midtones": {
           "name": "Midtones",
