@@ -15,7 +15,7 @@ from urllib.parse import unquote
 import uuid
 
 import aiohttp
-from PIL import Image, ImageEnhance, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from homeassistant.components.http.auth import async_sign_path
 from homeassistant.components.media_source import async_resolve_media
@@ -27,10 +27,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import get_url
 
 from .compat import device_entry_ids
+from . import photo
 from .ai import is_ai
 from .const import (
-    ADJUST_KEYS,
-    ADJUST_RANGE,
     AI_FOLDER,
     AI_SOURCE_MAX,
     AI_WORK_FOLDER,
@@ -239,7 +238,8 @@ class MediaHelper:
         dither_mode: str,
         tone_compression: float | None = None,
         mount_rotation: int = 0,
-        adjust: dict[str, Any] | None = None,
+        optimise: dict[str, float] | None = None,
+        focus: tuple[float, float] | None = None,
     ) -> bytes:
         """Return a PNG showing how the image will look on the screen.
 
@@ -261,16 +261,19 @@ class MediaHelper:
             info.height,
             info.color_scheme,
             cache_bucket(media_content_id),
-            adjust_key(adjust),
+            photo.cache_key(optimise, focus),
         )
         if (cached := self._previews.get(key)) is not None:
             return cached
-        image = await self.async_load(
-            media_content_id, render_size(info, rotation, mount_rotation)
-        )
+        frame = render_size(info, rotation, mount_rotation)
+        image = await self.async_load(media_content_id, frame)
+        if photo.needs_preparing(optimise, focus, fit):
+            image = await self.hass.async_add_executor_job(
+                photo.prepare, image, frame, fit, optimise, focus
+            )
         data = await self.hass.async_add_executor_job(
             _render_preview,
-            apply_adjustments(image, adjust),
+            image,
             info,
             fit,
             rotation,
@@ -344,12 +347,21 @@ class MediaHelper:
             error="The dashboard renderer did not return an image",
         )
 
-    async def async_save_adjusted(
-        self, device_id: str, media_content_id: str, adjust: dict[str, Any]
+    async def async_save_prepared(
+        self,
+        device_id: str,
+        media_content_id: str,
+        *,
+        frame: tuple[int, int],
+        fit: str,
+        optimise: dict[str, float] | None,
+        focus: tuple[float, float] | None,
     ) -> str:
-        """Save a screen's photo with its adjustments applied; return its media id."""
+        """Save a screen's photo cropped and with the e-paper look; return its media id."""
         image = await self.async_load(media_content_id)
-        image = await self.hass.async_add_executor_job(apply_adjustments, image, adjust)
+        image = await self.hass.async_add_executor_job(
+            photo.prepare, image, frame, fit, optimise, focus
+        )
         return await self._async_save_image(PREPARED_FOLDER, f"{_slug(device_id)}.png", image)
 
     # ------------------------------------------------------------------- AI
@@ -460,58 +472,6 @@ def render_size(info: ScreenInfo, rotation: int, mount_rotation: int) -> tuple[i
 
 def _slug(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "_", value)
-
-
-def _clamp(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 1.0
-    return max(ADJUST_RANGE[0], min(ADJUST_RANGE[1], number))
-
-
-def normalize_adjust(settings: dict[str, Any] | None) -> dict[str, Any]:
-    """The photo adjustments in a settings dict (defaults filled in)."""
-    settings = settings or {}
-    return {
-        "auto_levels": bool(settings.get("auto_levels")),
-        **{k: _clamp(settings.get(k, 1.0)) for k in ADJUST_KEYS},
-    }
-
-
-def has_adjustments(adjust: dict[str, Any] | None) -> bool:
-    """True when any adjustment changes the photo."""
-    adjust = normalize_adjust(adjust)
-    return adjust["auto_levels"] or any(abs(adjust[k] - 1.0) > 0.005 for k in ADJUST_KEYS)
-
-
-def adjust_key(adjust: dict[str, Any] | None) -> tuple:
-    """Hashable form of the adjustments for cache keys."""
-    if not has_adjustments(adjust):
-        return ()
-    adjust = normalize_adjust(adjust)
-    return (adjust["auto_levels"], *(round(adjust[k], 3) for k in ADJUST_KEYS))
-
-
-def apply_adjustments(image: Image.Image, adjust: dict[str, Any] | None) -> Image.Image:
-    """Tune a photo: auto levels, brightness, contrast, saturation, sharpness."""
-    if not has_adjustments(adjust):
-        return image
-    adjust = normalize_adjust(adjust)
-    image = _flatten(image)
-    if adjust["auto_levels"]:
-        # Stretch the tones to the full range (ignoring the extreme 1%), keeping
-        # the colours' balance: lifts dull or hazy photos.
-        image = ImageOps.autocontrast(image, cutoff=1, preserve_tone=True)
-    for key, enhancer in (
-        ("brightness", ImageEnhance.Brightness),
-        ("contrast", ImageEnhance.Contrast),
-        ("saturation", ImageEnhance.Color),
-        ("sharpness", ImageEnhance.Sharpness),
-    ):
-        if abs(adjust[key] - 1.0) > 0.005:
-            image = enhancer(image).enhance(adjust[key])
-    return image
 
 
 def _flatten(image: Image.Image) -> Image.Image:

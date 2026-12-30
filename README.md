@@ -8,7 +8,7 @@ A custom integration that turns your [OpenDisplay](https://www.home-assistant.io
 - **Per-image settings**: crop to fill, fit with borders, stretch or centre, plus rotation and dithering. Each image remembers its own settings.
 - **True previews**: see the image fitted and dithered to *your* screen's colours (e.g. Spectra 6) before you send it.
 - **AI images**: generate pictures with any AI you've set up in Home Assistant (Google Gemini, OpenAI…), one at a time or as a playlist that paints a brand-new image every time it changes. Restyle your own photos too, for example as an Edwardian Christmas card.
-- **Optimise photos for e-paper**: one click (or fine-tune sliders) for auto levels, brightness, contrast, saturation and sharpness, with a live preview.
+- **Optimise photos for e-paper**: a tone and colour treatment tuned on a Spectra 6 panel (brighter shadows, local contrast, sharpening, and colours steered towards the inks), with a live preview, plus a crop position for *Crop to fill*.
 - **Dashboard pages**: show Home Assistant dashboard views on the screen, rendered fresh each time. Mix them with photos, or rotate between them in the built-in *Dashboard* playlist.
 - **Schedules**: for example "weekdays at 07:00 → *Morning* playlist", set up per screen in the card.
 - **Automation-friendly**: actions, entities and events for everything.
@@ -51,7 +51,7 @@ The card has:
 | Area | What you can do |
 |---|---|
 | **Now showing** | A dithered preview of what's on the screen; battery level; previous / send again / next; choose the playlist; pause or resume rotation; upload status and errors. |
-| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, **Dashboard page**, **AI image**, drag to reorder, *show now*, and per-image settings (fit, rotation, dithering, photo adjustments, *Restyle with AI*) with a side-by-side preview. |
+| **Images** | Edit any playlist: **Upload** (or drag files onto the grid), **Media library** browser with multi-select, **Dashboard page**, **AI image**, drag to reorder, *show now*, and per-image settings (fit, crop position, rotation, dithering, *Optimise for e-paper*, *Restyle with AI*) with a side-by-side preview. |
 | **Playlists** | Create, rename, duplicate and delete playlists (including an **AI playlist**), or start one on this screen. |
 | **Schedule** | Time + weekday rules that switch this screen's playlist. |
 | **Screen** | Mounting rotation (for portrait frames), dithering algorithm, refresh mode and tone compression. |
@@ -98,13 +98,26 @@ Each image is one request to your AI provider, which may cost money. Choose inte
 
 ## Optimising photos
 
-Photos that look great on a phone can look flat on e-paper, which has only a few inks. In a photo's settings (⚙ on its tile), open **Optimise photo**:
+Photos that look great on a phone often come out dark and muddy on e-paper, which has only a few inks and no backlight. In a photo's settings (⚙ on its tile), open **Optimise for e-paper** and tick the box. The preview shows the result straight away.
 
-- **Optimise for e-paper** applies auto levels, a little more brightness and contrast, stronger colours and extra sharpness.
-- **Auto levels** and the **Brightness**, **Contrast**, **Saturation** and **Sharpness** sliders (1 = unchanged) fine-tune it. The preview updates as you move them.
-- **Reset** turns adjustments off.
+The treatment was worked out on a Seeed 7.3" Spectra 6 panel, and the defaults are the settings used for the "Edwardian Christmas" picture:
 
-Adjustments are saved per image and applied just before the image is dithered and sent. The original file is never changed. A magic-wand badge on the tile shows that a photo is adjusted; AI prompt items have a sparkle badge.
+| Setting | Default | What it does |
+|---|---|---|
+| **Brightness lift** | 2.8 | Brightens shadows and midtones; 1 = none. The default suits a very dark photo; lower it for brighter ones. |
+| **Midtones** | 0.87 | Extra midtone curve; lower is brighter, 1 = none. |
+| **Local contrast** | 0.25 | Brings out detail that would otherwise merge on the screen. |
+| **Sharpening** | 0.7 | Crisper edges before dithering. |
+| **Yellow in highlights** | 0.62 | Pale areas lose some yellow, so whites and skin don't turn yellow with the panel's strong yellow ink. |
+| **Red in highlights** | 0.95 | The same for red/green. |
+| **Pinks & purples to red** | 0.75 | Moves burgundy, pink and purple, which the panel can't show, towards its red ink; 0 = off. |
+| **Black point / White point** (Levels) | 0.03 / 0.90 | Which lightness becomes black and white. |
+
+Colour follows brightness: areas that are lifted get stronger colour too, so they don't look washed out. Pure white is kept just below paper white. The photo is not dithered here; the screen's dithering setting does that afterwards.
+
+**Crop position**: with *Crop to fill*, choose which part of the photo to keep (left to right, or top to bottom, whichever way the photo is cropped).
+
+Settings are saved per photo and applied when it's sent; the original file is never changed. A magic-wand badge on the tile shows that a photo is optimised; AI prompt items have a sparkle badge. In version 0.5.0, photos had simpler brightness/contrast/saturation/sharpness sliders: photos that used them get this treatment with its default settings.
 
 ## Entities
 
@@ -134,7 +147,7 @@ For each screen, a companion device **"<screen name> Gallery"** is created with:
 | `opendisplay_gallery.create_playlist` | `name`, `interval` (minutes, 0 = manual), `shuffle`; returns the new playlist id |
 | `opendisplay_gallery.generate_image` | `prompt`, optional `ai_entity_id`, `device_id` (shape it for this screen), `restyle_image` (a photo to restyle), `playlist`, `show_now`, `optimise_for_epaper` (default true), `title`; returns the new image's `media_content_id` |
 | `opendisplay_gallery.add_ai_prompt` | `playlist`, `prompt` (templates allowed), optional `title`, `ai_entity_id`, `optimise_for_epaper` |
-| `opendisplay_gallery.adjust_image` | `image`, optional `preset` (`epaper` / `none`), `auto_levels`, `brightness`, `contrast`, `saturation`, `sharpness` |
+| `opendisplay_gallery.optimise_photo` | `image`, optional `enabled` (default true), `reset` (start from the defaults), `lift`, `midtones`, `black_point`, `white_point`, `local_contrast`, `sharpen`, `keep_yellow`, `keep_red`, `red_shift`, `crop_x`, `crop_y` (0–1). Settings not given keep their current values. Replaces 0.5.0's `adjust_image`. |
 
 ### Examples
 

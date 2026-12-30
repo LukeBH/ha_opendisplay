@@ -1,9 +1,8 @@
-"""AI images (through Home Assistant's AI Task integration) and photo adjustments."""
+"""AI images (through Home Assistant's AI Task integration)."""
 
 from __future__ import annotations
 
 from datetime import timedelta
-import io
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +18,6 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.opendisplay_gallery.ai import compose_instructions, image_entities, plain_title
-from custom_components.opendisplay_gallery.media import apply_adjustments, has_adjustments
 
 from .conftest import DOMAIN, media_id
 from .test_dashboard import _state, _ws
@@ -85,19 +83,6 @@ async def test_image_entities(hass: HomeAssistant, ai_calls) -> None:
     """Only AI Task entities that can generate images are offered."""
     assert [e["entity_id"] for e in image_entities(hass)] == ["ai_task.gemini"]
     assert image_entities(hass)[0]["attachments"] is True
-
-
-def test_adjustments() -> None:
-    """Adjustments brighten, saturate and stretch a dull photo; defaults change nothing."""
-    dull = Image.new("RGB", (40, 40), (120, 110, 100))
-    dull.paste((140, 120, 100), (0, 0, 20, 40))
-    assert not has_adjustments({"brightness": 1.0, "auto_levels": False})
-    assert apply_adjustments(dull, {}) is dull
-    vivid = apply_adjustments(dull, {"auto_levels": True, "saturation": 1.6})
-    left, right = vivid.getpixel((5, 5)), vivid.getpixel((30, 5))
-    assert max(left) - min(left) > 40  # stronger colour
-    assert sum(left) != sum(right)
-    assert apply_adjustments(dull, {"brightness": 1.5}).getpixel((30, 5))[0] > 140
 
 
 # ------------------------------------------------------------- generation
@@ -267,53 +252,3 @@ async def test_ai_failure_reported(
     assert state["screens"][0]["status"] == "error"
     assert "Quota exceeded" in state["screens"][0]["error"]
     assert not upload_calls
-
-
-# ------------------------------------------------------------ adjustments
-
-
-async def test_adjusted_photo_is_sent(
-    hass: HomeAssistant,
-    gallery,
-    screen: dr.DeviceEntry,
-    upload_calls,
-    media_dir: Path,
-    hass_ws_client,
-    hass_client,
-) -> None:
-    """A photo with adjustments is sent as an adjusted copy; previews follow the adjustments."""
-    _, call = await _ws(hass_ws_client, hass)
-    settings = await call("image/update", media_content_id=media_id("green"), preset="epaper")
-    assert settings["auto_levels"] is True
-    assert settings["saturation"] == 1.4
-    await hass.services.async_call(
-        DOMAIN,
-        "show_image",
-        {"device_id": screen.id, "image": {"media_content_id": media_id("green")}},
-        blocking=True,
-    )
-    await hass.async_block_till_done(wait_background_tasks=True)
-    sent = upload_calls[0].data["image"]
-    assert sent["media_content_id"].endswith(f"/opendisplay_gallery/.screens/{screen.id}.png")
-    assert (media_dir / "opendisplay_gallery" / ".screens" / f"{screen.id}.png").exists()
-    state = await _state(hass_ws_client, hass)
-    assert state["screens"][0]["current"]["applied"]["adjust"]["saturation"] == 1.4
-
-    client = await hass_client()
-    base = {"device_id": screen.id, "media_content_id": media_id("green"), "dither_mode": "none"}
-    plain = await client.get(f"/api/{DOMAIN}/preview", params={**base, "adjust": "0,1,1,1,1"})
-    tuned = await client.get(f"/api/{DOMAIN}/preview", params={**base, "adjust": "0,1.6,1,1,1"})
-    assert plain.status == tuned.status == 200
-    assert await plain.read() != await tuned.read()
-    bad = await client.get(f"/api/{DOMAIN}/preview", params={**base, "adjust": "1,2"})
-    assert bad.status == 400
-
-    # Resetting goes back to sending the original.
-    await hass.services.async_call(
-        DOMAIN, "adjust_image", {"image": {"media_content_id": media_id("green")}, "preset": "none"}, blocking=True
-    )
-    await call("screen/refresh", device_id=screen.id)
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert upload_calls[-1].data["image"]["media_content_id"] == media_id("green")
-    state = await _state(hass_ws_client, hass)
-    assert media_id("green") not in state["images"]

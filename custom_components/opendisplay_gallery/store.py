@@ -20,7 +20,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.storage import Store
 
 from .const import (
-    ADJUST_KEYS,
     AI_ITEM_KEYS,
     DEFAULT_DITHER,
     DEFAULT_FIT,
@@ -28,6 +27,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from .photo import normalize_focus, normalize_optimise
 
 SAVE_DELAY = 2
 
@@ -61,9 +61,26 @@ def default_image_settings() -> dict[str, Any]:
         "fit": DEFAULT_FIT,
         "rotation": 0,
         "dither_mode": None,
-        "auto_levels": False,
-        **dict.fromkeys(ADJUST_KEYS, 1.0),
+        "optimise": None,  # e-paper look: None (off) or its settings (see photo.py)
+        "focus": None,  # crop position for "Crop to fill": None (centre) or [x, y]
     }
+
+
+# Photo sliders of version 0.5.0, replaced by the e-paper look.
+_LEGACY_ADJUST = ("auto_levels", "brightness", "contrast", "saturation", "sharpness")
+
+
+def _migrate_image(settings: dict[str, Any]) -> dict[str, Any]:
+    """Photos adjusted with the old sliders get the e-paper look instead."""
+    if not any(key in settings for key in _LEGACY_ADJUST):
+        return settings
+    adjusted = settings.get("auto_levels") or any(
+        abs(float(settings.get(key, 1.0)) - 1.0) > 0.005 for key in _LEGACY_ADJUST[1:]
+    )
+    settings = {k: v for k, v in settings.items() if k not in _LEGACY_ADJUST}
+    if adjusted and not settings.get("optimise"):
+        settings["optimise"] = normalize_optimise(True)
+    return settings
 
 
 class GalleryStore:
@@ -84,7 +101,10 @@ class GalleryStore:
         """Load data from disk."""
         data = await self._store.async_load() or {}
         self.playlists = data.get("playlists", {})
-        self.images = data.get("images", {})
+        self.images = {
+            media_id: _migrate_image(settings)
+            for media_id, settings in data.get("images", {}).items()
+        }
         self.flags = data.get("flags", {})
         self.screens = {
             dev_id: {**default_screen(), **screen}
@@ -262,6 +282,9 @@ class GalleryStore:
         """Update per-image settings."""
         settings = self.image_settings(media_content_id)
         settings.update({k: v for k, v in changes.items() if k in settings})
+        settings["optimise"] = normalize_optimise(settings["optimise"])
+        focus = normalize_focus(settings["focus"])
+        settings["focus"] = list(focus) if focus else None
         defaults = default_image_settings()
         # Store only what differs from the defaults.
         changed = {k: v for k, v in settings.items() if v != defaults[k]}

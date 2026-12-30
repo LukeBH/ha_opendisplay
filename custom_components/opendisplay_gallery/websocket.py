@@ -8,13 +8,11 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
+from . import photo
 from .compat import vol
 from .const import (
-    ADJUST_KEYS,
-    ADJUST_RANGE,
     DITHER_MODES,
     DOMAIN,
-    EPAPER_PRESET,
     FIT_MODES,
     REFRESH_MODES,
     ROTATIONS,
@@ -34,7 +32,17 @@ ITEM_SCHEMA = vol.Schema(
         vol.Optional("epaper"): bool,
     }
 )
-ADJUST_VALUE = vol.All(vol.Coerce(float), vol.Range(min=ADJUST_RANGE[0], max=ADJUST_RANGE[1]))
+OPTIMISE_SCHEMA = vol.Any(
+    None,
+    bool,
+    {
+        vol.Optional(name): vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+        for name, (_, low, high) in photo.PARAMS.items()
+    },
+)
+FOCUS_SCHEMA = vol.Any(
+    None, vol.All([vol.All(vol.Coerce(float), vol.Range(min=0, max=1))], vol.Length(min=2, max=2))
+)
 RULE_SCHEMA = vol.Schema(
     {
         vol.Optional("id"): vol.Any(str, None),
@@ -119,6 +127,8 @@ def ws_subscribe(
                 "dither_modes": DITHER_MODES,
                 "refresh_modes": REFRESH_MODES,
                 "rotations": ROTATIONS,
+                # The e-paper look's settings: name -> [default, min, max]
+                "optimise": {name: list(spec) for name, spec in photo.PARAMS.items()},
             },
         }
 
@@ -253,21 +263,17 @@ async def ws_playlist_reorder(manager: GalleryManager, msg: dict[str, Any]) -> A
         vol.Optional("fit"): vol.In(FIT_MODES),
         vol.Optional("rotation"): vol.All(vol.Coerce(int), vol.In(ROTATIONS)),
         vol.Optional("dither_mode"): vol.Any(None, vol.In(DITHER_MODES)),
-        vol.Optional("auto_levels"): bool,
-        **{vol.Optional(key): ADJUST_VALUE for key in ADJUST_KEYS},
-        vol.Optional("preset"): vol.In(["epaper", "none"]),
+        # The e-paper look: true (defaults), its settings, or null (off).
+        vol.Optional("optimise"): OPTIMISE_SCHEMA,
+        # Crop position for "Crop to fill": [x, y] from 0 to 1, or null (centre).
+        vol.Optional("focus"): FOCUS_SCHEMA,
     }
 )
 @_handler
 async def ws_image_update(manager: GalleryManager, msg: dict[str, Any]) -> Any:
-    """Change how an image is fitted/rotated/dithered/adjusted."""
-    changes: dict[str, Any] = {}
-    if (preset := msg.get("preset")) == "epaper":
-        changes.update(EPAPER_PRESET)
-    elif preset == "none":
-        changes.update({"auto_levels": False, **dict.fromkeys(ADJUST_KEYS, 1.0)})
-    keys = ("fit", "rotation", "dither_mode", "auto_levels", *ADJUST_KEYS)
-    changes.update({k: msg[k] for k in keys if k in msg})
+    """Change how an image is fitted, rotated, dithered and prepared."""
+    keys = ("fit", "rotation", "dither_mode", "optimise", "focus")
+    changes = {k: msg[k] for k in keys if k in msg}
     manager.store.set_image_settings(msg["media_content_id"], **changes)
     manager.media.invalidate(msg["media_content_id"])
     manager.notify()

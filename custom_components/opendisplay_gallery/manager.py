@@ -19,7 +19,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.util import dt as dt_util
 
-from . import ai
+from . import ai, photo
 from .compat import device_entry_ids
 from .const import (
     AI_CONTENT_TYPE,
@@ -41,7 +41,7 @@ from .const import (
     STATUS_IDLE,
     STATUS_UPLOADING,
 )
-from .media import MediaHelper, has_adjustments, normalize_adjust, render_size
+from .media import MediaHelper, render_size
 from .renderer import is_dashboard
 from .store import GalleryStore, new_id
 
@@ -448,6 +448,7 @@ class GalleryManager:
     def effective_settings(self, device_id: str, target: dict[str, Any]) -> dict[str, Any]:
         """Combine screen + image settings (+ one-off overrides) for an upload."""
         screen = self.store.screen(device_id)
+        page = is_dashboard(target["media_content_id"])
         image = self.store.image_settings(target["media_content_id"])
         fit = target.get("fit") or image["fit"]
         image_rotation = target.get("rotation", image["rotation"]) or 0
@@ -457,10 +458,12 @@ class GalleryManager:
             "mount_rotation": int(screen["rotation"] or 0) % 360,
             # Dashboard pages default to no dithering: flat colours and text stay crisp.
             "dither_mode": image.get("dither_mode")
-            or ("none" if is_dashboard(target["media_content_id"]) else screen["dither_mode"]),
+            or ("none" if page else screen["dither_mode"]),
             "refresh_mode": screen["refresh_mode"],
             "tone_compression": screen.get("tone_compression"),
-            "adjust": normalize_adjust(image),
+            # Dashboard pages are drawn for the screen: they are never re-touched.
+            "optimise": None if page else photo.normalize_optimise(image["optimise"]),
+            "focus": None if page else photo.normalize_focus(image["focus"]),
         }
 
     @callback
@@ -521,11 +524,20 @@ class GalleryManager:
                 return
             if rendered:
                 image = {"media_content_id": rendered, "media_content_type": "image/png"}
-            if has_adjustments(settings["adjust"]):
-                adjusted = await self.media.async_save_adjusted(
-                    device_id, image["media_content_id"], settings["adjust"]
+            if photo.needs_preparing(settings["optimise"], settings["focus"], settings["fit"]):
+                prepared = await self.media.async_save_prepared(
+                    device_id,
+                    image["media_content_id"],
+                    frame=render_size(
+                        self.media.screen_info(device_id),
+                        settings["rotation"],
+                        settings["mount_rotation"],
+                    ),
+                    fit=settings["fit"],
+                    optimise=settings["optimise"],
+                    focus=settings["focus"],
                 )
-                image = {"media_content_id": adjusted, "media_content_type": "image/png"}
+                image = {"media_content_id": prepared, "media_content_type": "image/png"}
         except Exception as err:  # noqa: BLE001 - surface any failure in the UI
             if generation == runtime.generation:
                 self._handle_failure(device_id, target, err)

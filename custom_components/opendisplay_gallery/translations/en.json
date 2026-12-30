@@ -94,12 +94,6 @@
         "kindle": "Lovelace Kindle Screensaver app (numbered pages)",
         "url": "Custom URL"
       }
-    },
-    "preset": {
-      "options": {
-        "epaper": "Optimise for e-paper",
-        "none": "No adjustments"
-      }
     }
   },
   "services": {
@@ -327,37 +321,65 @@
         }
       }
     },
-    "adjust_image": {
-      "name": "Adjust photo",
-      "description": "Tune a photo before it's sent: auto levels, brightness, contrast, saturation and sharpness (1 = unchanged).",
+    "optimise_photo": {
+      "name": "Optimise photo for e-paper",
+      "description": "Turn on the e-paper look for a photo (brighter tones, local contrast, sharpening and colours tuned for Spectra 6 inks) and set its crop position. Settings not given keep their current values.",
       "fields": {
         "image": {
           "name": "Image",
-          "description": "The image to adjust."
+          "description": "The photo to optimise."
         },
-        "preset": {
-          "name": "Preset",
-          "description": "Start from a preset; other fields given here are applied on top."
+        "enabled": {
+          "name": "Enabled",
+          "description": "Turn the e-paper look on or off."
         },
-        "auto_levels": {
-          "name": "Auto levels",
-          "description": "Stretch the photo's tones to the full range."
+        "reset": {
+          "name": "Reset",
+          "description": "Start from the default settings (and a centred crop) instead of the current ones."
         },
-        "brightness": {
-          "name": "Brightness",
-          "description": "1 is unchanged; higher is brighter."
+        "lift": {
+          "name": "Brightness lift",
+          "description": "1 = none; 2.8 (default) suits a very dark photo."
         },
-        "contrast": {
-          "name": "Contrast",
-          "description": "1 is unchanged; higher adds contrast."
+        "midtones": {
+          "name": "Midtones",
+          "description": "Extra midtone lift (gamma); 1 = none, lower is brighter."
         },
-        "saturation": {
-          "name": "Saturation",
-          "description": "1 is unchanged; higher gives stronger colours."
+        "black_point": {
+          "name": "Black point",
+          "description": "Lightness (0–1) that becomes black."
         },
-        "sharpness": {
-          "name": "Sharpness",
-          "description": "1 is unchanged; higher sharpens."
+        "white_point": {
+          "name": "White point",
+          "description": "Lightness (0–1) that becomes white."
+        },
+        "local_contrast": {
+          "name": "Local contrast",
+          "description": "0 = none."
+        },
+        "sharpen": {
+          "name": "Sharpening",
+          "description": "0 = none."
+        },
+        "keep_yellow": {
+          "name": "Yellow in highlights",
+          "description": "How much yellow/blue is kept in pale areas; 1 = all. Lower stops pale tones turning yellow."
+        },
+        "keep_red": {
+          "name": "Red in highlights",
+          "description": "How much red/green is kept in pale areas; 1 = all."
+        },
+        "red_shift": {
+          "name": "Pinks and purples to red",
+          "description": "Moves burgundy, pink and purple towards the panel's red; 0 = off."
+        },
+        "crop_x": {
+          "name": "Crop position across",
+          "description": "With Crop to fill: 0 keeps the left, 1 the right."
+        },
+        "crop_y": {
+          "name": "Crop position down",
+          "description": "With Crop to fill: 0 keeps the top, 1 the bottom."
         }
       }
     }
