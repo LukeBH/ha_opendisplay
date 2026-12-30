@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import io
+import json
 from pathlib import Path
 from typing import Any
 
@@ -187,6 +188,12 @@ async def test_subscribe_payload(hass: HomeAssistant, gallery, screen, hass_ws_c
     assert state["screens"][0]["available"] is True
     assert state["playlists"][0]["name"] == "My images"
     assert "burkes" in state["options"]["dither_modes"]
+    # The card compares this with its own version to spot an old card still loaded.
+    component = Path(__file__).parent.parent / "custom_components" / "opendisplay_gallery"
+    manifest = json.loads((component / "manifest.json").read_text())
+    card = (component / "frontend" / "opendisplay-gallery-card.js").read_text()
+    assert state["version"] == manifest["version"]
+    assert f'const CARD_VERSION = "{manifest["version"]}";' in card
 
 
 async def test_services(hass: HomeAssistant, gallery, screen, upload_calls) -> None:
