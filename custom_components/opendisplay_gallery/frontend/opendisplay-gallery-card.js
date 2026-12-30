@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.7.0";
+const CARD_VERSION = "0.7.1";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -109,13 +109,17 @@ function relativeTime(iso) {
   const diff = Math.round((new Date(iso).getTime() - Date.now()) / 1000);
   const abs = Math.abs(diff);
   let text;
+  const minutes = Math.round(abs / 60); // rounded once, so 59.5 minutes never shows as "60 min"
   if (abs < 45) text = "less than a minute";
-  else if (abs < 3600) text = `${Math.round(abs / 60)} min`;
-  else if (abs < 86400) {
-    const h = Math.floor(abs / 3600);
-    const m = Math.round((abs % 3600) / 60);
+  else if (minutes < 60) text = `${minutes} min`;
+  else if (minutes < 1440) {
+    const h = Math.floor(minutes / 60);
+    const m = minutes % 60;
     text = m ? `${h} h ${m} min` : `${h} h`;
-  } else text = `${Math.round(abs / 86400)} days`;
+  } else {
+    const days = Math.round(minutes / 1440);
+    text = `${days} day${days === 1 ? "" : "s"}`;
+  }
   return diff >= 0 ? `in ${text}` : `${text} ago`;
 }
 

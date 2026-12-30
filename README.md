@@ -2,6 +2,11 @@
 
 Turn your [OpenDisplay](https://www.home-assistant.io/integrations/opendisplay) e-paper screens into picture frames you manage from a Home Assistant dashboard: playlists of photos, dashboard pages and AI pictures, with true-colour previews of how each one will look on *your* screen.
 
+<p align="center">
+  <img src="docs/screenshots/ipad-1-now-showing.jpg" alt="The card on an iPad" width="68%">
+  <img src="docs/screenshots/iphone-1-now-showing.jpg" alt="The card on an iPhone" width="22%">
+</p>
+
 > [!IMPORTANT]
 > **A personal project, vibe-coded.** I built this with an AI coding assistant ([Claude Code](https://claude.com/claude-code)), mainly for my own use: one **Seeed 7.3" Spectra 6** colour screen. I review and test every change on that screen and with an automated test suite, but I haven't tried other screens, other setups or other people's ways of using it.
 >
@@ -10,6 +15,7 @@ Turn your [OpenDisplay](https://www.home-assistant.io/integrations/opendisplay) 
 ## Contents
 
 - [What it does](#what-it-does)
+- [Screenshots](#screenshots)
 - [What you need](#what-you-need)
 - [Installation](#installation)
 - [Quick start](#quick-start)
@@ -41,6 +47,17 @@ Turn your [OpenDisplay](https://www.home-assistant.io/integrations/opendisplay) 
 - **Works with automations:** actions, entities and events for everything.
 
 Pictures are sent with the official OpenDisplay integration (its *Upload image* action), so the Bluetooth connection, encryption and screen handling stay with it. This integration manages what to show and when.
+
+## Screenshots
+
+The card on an iPad (landscape) and an iPhone (portrait). The pictures are example illustrations.
+
+| | iPad | iPhone |
+|---|---|---|
+| **Images:** the playlist, with the e-paper bar | <img src="docs/screenshots/ipad-2-images.jpg" width="420"> | <img src="docs/screenshots/iphone-2-images.jpg" width="180"> |
+| **Photo settings:** the original next to a preview for the screen | <img src="docs/screenshots/ipad-3-photo-settings.jpg" width="420"> | <img src="docs/screenshots/iphone-3-photo-settings.jpg" width="180"> |
+| **Optimise for e-paper:** sliders and automatic lift | <img src="docs/screenshots/ipad-4-optimise.jpg" width="420"> | <img src="docs/screenshots/iphone-4-optimise.jpg" width="180"> |
+| **Schedule:** switch playlists at set times | <img src="docs/screenshots/ipad-5-schedule.jpg" width="420"> | <img src="docs/screenshots/iphone-5-schedule.jpg" width="180"> |
 
 ## What you need
 
