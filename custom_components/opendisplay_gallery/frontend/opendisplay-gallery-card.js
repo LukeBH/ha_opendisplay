@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.6.1";
+const CARD_VERSION = "0.6.2";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -142,7 +142,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { show_tabs: true, show_battery: true, ...config };
+    this._config = { show_tabs: true, show_battery: true, upright_preview: true, ...config };
     if (config.device_id) this._ui.screenId = config.device_id;
     this._render();
   }
@@ -272,6 +272,19 @@ class OpenDisplayGalleryCard extends HTMLElement {
 
   _imageSettings(mcid) {
     return { fit: "cover", rotation: 0, dither_mode: null, optimise: null, focus: null, ...(this._state?.images?.[mcid] || {}) };
+  }
+
+  /** Previews are turned back by the image's own rotation, so it shows the right way up. */
+  get _upright() {
+    return this._config.upright_preview !== false;
+  }
+
+  /** Aspect ratio of a preview frame: the screen as hung, turned with an upright image. */
+  _previewAspect(screen, imageRotation = 0) {
+    if (!screen.width || !screen.height) return "5 / 3";
+    let turned = [90, 270].includes(Number(screen.settings.rotation));
+    if (this._upright && (((Number(imageRotation) % 360) + 360) % 180) === 90) turned = !turned;
+    return turned ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`;
   }
 
   /** Names of the e-paper look's settings, in the order the preview URL uses. */
@@ -424,18 +437,22 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const playlist = this._playlist(screen.playlist_id);
     const shown = screen.pending || screen.current;
     let preview = `<div class="placeholder"><ha-icon icon="mdi:image-off-outline"></ha-icon><span>Nothing shown yet</span></div>`;
+    let imageRotation = 0;
     if (shown) {
       let params;
       if (shown.applied) {
         // Exactly what was sent, even if the image's settings changed since.
         const a = shown.applied;
+        imageRotation = Number(a.rotation) - Number(a.mount_rotation ?? screen.settings.rotation);
         params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "", ...("optimise" in a ? { optimise: optimiseParam(a.optimise, this._optimiseNames), focus: focusParam(a.focus) } : {}) };
       } else {
         const settings = this._imageSettings(shown.media_content_id);
         params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression, optimiseParam(settings.optimise, this._optimiseNames), focusParam(settings.focus)].join("|") };
         if (shown.fit) params.fit = shown.fit;
         if (shown.rotation !== undefined && shown.rotation !== null) params.rotation = shown.rotation;
+        imageRotation = Number(params.rotation ?? settings.rotation);
       }
+      if (this._upright) params.upright = 1;
       let mcid = shown.media_content_id;
       if (shown.rendered_media_content_id) {
         // A dashboard page or AI image: show the one that was sent, not a new one.
@@ -444,9 +461,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       }
       preview = `<img class="screen-img" data-src="${esc(this._previewUrl(screen.device_id, mcid, params))}" alt="">`;
     }
-    const aspect = screen.width && screen.height
-      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
-      : "5 / 3";
+    const aspect = this._previewAspect(screen, imageRotation);
     let status = "";
     if (screen.status === "uploading") {
       const what = esc(screen.pending?.title || "image");
@@ -466,7 +481,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       : "";
     return `
       <div class="now-showing">
-        <div class="frame-wrap"><div class="frame ${screen.status === "uploading" ? "busy" : ""}" style="aspect-ratio:${aspect}">${preview}</div></div>
+        <div class="frame-wrap"><div class="frame ${screen.status === "uploading" ? "busy" : ""}" style="aspect-ratio:${aspect};--ar:calc(${aspect})">${preview}</div></div>
         <div class="now-info">
           <div class="label">Now showing</div>
           <div class="title">${esc(screen.current?.title || "—")}${isAi(screen.current?.media_content_id) && screen.current?.rendered_media_content_id
@@ -1156,11 +1171,9 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const screen = this._screen;
     const playlist = this._playlist(d.playlistId);
     const path = String(d.path || "").trim().replace(/^https?:\/\/[^/]+/, "").replace(/^\/+/, "");
-    const aspect = screen?.width && screen?.height
-      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
-      : "5 / 3";
+    const aspect = screen ? this._previewAspect(screen) : "5 / 3";
     const preview = path && screen && d.previewPath === path
-      ? `<div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(this._previewUrl(screen.device_id, DASHBOARD_PREFIX + path, { mount_rotation: screen.settings.rotation, t: d.previewAt }))}" alt=""></div></div>
+      ? `<div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect};--ar:calc(${aspect})"><img data-src="${esc(this._previewUrl(screen.device_id, DASHBOARD_PREFIX + path, { mount_rotation: screen.settings.rotation, t: d.previewAt }))}" alt=""></div></div>
          <p class="hint center">Rendering takes a few seconds.</p>`
       : `<div class="row center"><button class="btn" data-dlg="page-preview" ${path && screen ? "" : "disabled"}><ha-icon icon="mdi:eye-outline"></ha-icon>Preview on ${esc(screen?.name || "screen")}</button></div>`;
     let picker;
@@ -1208,9 +1221,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
     const index = playlist.items.findIndex((i) => i.id === d.itemId);
     const opts = this._state.options;
     const previewSrc = this._imagePreviewSrc(d);
-    const aspect = screen.width && screen.height
-      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
-      : "5 / 3";
+    const aspect = this._previewAspect(screen, d.rotation);
     const page = isDashboard(d.item.media_content_id);
     const aiItem = isAi(d.item.media_content_id);
     const original = aiItem
@@ -1232,10 +1243,10 @@ class OpenDisplayGalleryCard extends HTMLElement {
       ${aiFields}
       ${page
         ? `<p class="sub">Dashboard page <code>${esc(dashboardPath(d.item.media_content_id))}</code>, rendered fresh each time it's shown.</p>
-           <div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(previewSrc)}" alt=""></div></div>`
+           <div class="frame-wrap"><div class="frame loading-img" style="aspect-ratio:${aspect};--ar:calc(${aspect})"><img data-src="${esc(previewSrc)}" alt=""></div></div>`
         : `<div class="preview-pair">
         ${original}
-        <figure><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-preview data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
+        <figure><div class="frame loading-img" style="aspect-ratio:${aspect};--ar:calc(${aspect})"><img data-preview data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
       </div>
       ${optimise}
       <div class="field"><span>Fit</span><div class="seg">${opts.fit_modes
@@ -1273,6 +1284,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       rotation: d.rotation,
       dither_mode: d.dither_mode || "",
       mount_rotation: screen.settings.rotation,
+      upright: this._upright ? 1 : undefined,
       optimise: isDashboard(d.item.media_content_id) ? undefined : optimiseParam(d.optimise, this._optimiseNames),
       focus: isDashboard(d.item.media_content_id) ? undefined : focusParam(d.focus),
       t: isAi(d.item.media_content_id) ? this._aiStamp(d.item.media_content_id) : undefined,
@@ -1386,9 +1398,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <p>Add an AI integration that makes images, such as <b>Google Gemini</b> or <b>OpenAI</b> (Settings → Devices &amp; services), then choose it under Settings → System → AI Task. It will show up here automatically.</p>
         <div class="dialog-actions"><span class="grow"></span><button class="btn primary" data-dlg="cancel">OK</button></div>`;
     }
-    const aspect = screen?.width && screen?.height
-      ? ([90, 270].includes(Number(screen.settings.rotation)) ? `${screen.height} / ${screen.width}` : `${screen.width} / ${screen.height}`)
-      : "5 / 3";
+    const aspect = screen ? this._previewAspect(screen, d.rotation) : "5 / 3";
     const playlists = this._state.playlists;
     const playlistSelect = `
       <label class="field grow"><span>${d.mode === "prompt" ? "Add to playlist" : "Playlist"}</span>
@@ -1420,7 +1430,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       resultHtml = `
         <div class="preview-pair">
           <figure><div class="frame original"><img data-src="${esc(this._thumbUrl(d.result.media_content_id, 768))}" alt=""></div><figcaption>Generated</figcaption></figure>
-          <figure><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-src="${esc(this._previewUrl(screen.device_id, d.result.media_content_id, { mount_rotation: screen.settings.rotation, fit: d.fit, rotation: d.rotation }))}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
+          <figure><div class="frame loading-img" style="aspect-ratio:${aspect};--ar:calc(${aspect})"><img data-src="${esc(this._previewUrl(screen.device_id, d.result.media_content_id, { mount_rotation: screen.settings.rotation, fit: d.fit, rotation: d.rotation, upright: this._upright ? 1 : undefined }))}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
         </div>
         <p class="hint">Saved to your media library (${esc(d.result.media_content_id.split("/").slice(-2).join("/"))}).</p>`;
     }
@@ -1702,7 +1712,7 @@ class OpenDisplayGalleryCardEditor extends HTMLElement {
     if (!this._hass || !this._config) return;
     if (!this._form) {
       this._form = document.createElement("ha-form");
-      this._form.computeLabel = (s) => ({ title: "Title", device_id: "Screen (leave empty to show all screens)", show_tabs: "Show playlist editor and settings", show_battery: "Show battery level", battery_entity: "Battery sensor (optional: overrides the screen's own sensor; needs a chosen screen)" })[s.name];
+      this._form.computeLabel = (s) => ({ title: "Title", device_id: "Screen (leave empty to show all screens)", show_tabs: "Show playlist editor and settings", show_battery: "Show battery level", upright_preview: "Turn previews to show rotated images the right way up", battery_entity: "Battery sensor (optional: overrides the screen's own sensor; needs a chosen screen)" })[s.name];
       this._form.addEventListener("value-changed", (ev) => {
         const config = { ...ev.detail.value };
         Object.keys(config).forEach((k) => (config[k] === "" || config[k] === undefined) && delete config[k]);
@@ -1712,11 +1722,12 @@ class OpenDisplayGalleryCardEditor extends HTMLElement {
       this.appendChild(this._form);
     }
     this._form.hass = this._hass;
-    this._form.data = { show_tabs: true, show_battery: true, ...this._config };
+    this._form.data = { show_tabs: true, show_battery: true, upright_preview: true, ...this._config };
     this._form.schema = [
       { name: "title", selector: { text: {} } },
       { name: "device_id", selector: { device: { integration: "opendisplay" } } },
       { name: "show_tabs", selector: { boolean: {} } },
+      { name: "upright_preview", selector: { boolean: {} } },
       { name: "show_battery", selector: { boolean: {} } },
       ...(this._config.show_battery === false ? [] : [{ name: "battery_entity", selector: { entity: { domain: "sensor", device_class: "battery" } } }]),
     ];
@@ -1745,6 +1756,8 @@ const STYLES = `
   ha-card { container-type: inline-size; }
   .frame-wrap { display: flex; justify-content: center; }
   .frame { position: relative; width: 100%; max-height: 420px; background: #f4f4f0; border: 10px solid #222; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.25); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+  /* Portrait frames narrow so they keep their shape under the height limit. */
+  .frame[style*="--ar"] { width: min(100%, calc(420px * var(--ar))); }
   .frame img { width: 100%; height: 100%; object-fit: contain; display: block; opacity: 0; transition: opacity .3s; }
   .frame img.loaded { opacity: 1; }
   .frame.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.45) 50%, transparent 70%); background-size: 200% 100%; animation: sweep 1.6s linear infinite; }

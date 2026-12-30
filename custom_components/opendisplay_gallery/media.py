@@ -240,13 +240,16 @@ class MediaHelper:
         mount_rotation: int = 0,
         optimise: dict[str, float] | None = None,
         focus: tuple[float, float] | None = None,
+        upright: bool = False,
     ) -> bytes:
         """Return a PNG showing how the image will look on the screen.
 
         ``rotation`` is the total rotation sent to the screen (mounting plus the
         image's own). The preview is drawn as the screen is seen once mounted,
         so the frame keeps the screen's shape and only the image's own rotation
-        shows, fitted into that frame.
+        shows, fitted into that frame. With ``upright``, the preview is turned
+        back by the image's own rotation, as when the screen is turned to view
+        the image the right way up.
         """
         info = self.screen_info(device_id)
         key = (
@@ -262,6 +265,7 @@ class MediaHelper:
             info.color_scheme,
             cache_bucket(media_content_id),
             photo.cache_key(optimise, focus),
+            upright,
         )
         if (cached := self._previews.get(key)) is not None:
             return cached
@@ -280,6 +284,7 @@ class MediaHelper:
             dither_mode,
             tone_compression,
             mount_rotation,
+            upright,
         )
         self._previews.put(key, data)
         return data
@@ -525,6 +530,7 @@ def _render_preview(
     dither_mode: str,
     tone_compression: float | None,
     mount_rotation: int = 0,
+    upright: bool = False,
 ) -> bytes:
     """Render the dithered preview, using py-opendisplay when possible."""
     result: Image.Image | None = None
@@ -537,6 +543,9 @@ def _render_preview(
             _LOGGER.debug("py-opendisplay preview failed, using fallback", exc_info=True)
     if result is None:
         result = _fallback_preview(image, info, fit, (rotation - mount_rotation) % 360, mount_rotation, dither_mode)
+    if upright and (image_rotation := (rotation - mount_rotation) % 360):
+        # The image is turned clockwise on the screen: turn it back.
+        result = result.rotate(image_rotation, expand=True)
     out = io.BytesIO()
     result.convert("RGB").save(out, "PNG", optimize=True)
     return out.getvalue()

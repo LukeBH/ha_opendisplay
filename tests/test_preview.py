@@ -50,11 +50,11 @@ def no_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("custom_components.opendisplay_gallery.media._fallback_preview", _fail)
 
 
-def _render(rotation: int, fit: str = "cover", mount: int = 0) -> Image.Image:
+def _render(rotation: int, fit: str = "cover", mount: int = 0, upright: bool = False) -> Image.Image:
     """Render a vertical gradient (dark at the top, light at the bottom)."""
     source = Image.linear_gradient("L").resize((1200, 900)).convert("RGB")
     info = ScreenInfo(800, 480, "BWGBRY", _spectra6_config())
-    data = _render_preview(source, info, fit, rotation, "burkes", None, mount)
+    data = _render_preview(source, info, fit, rotation, "burkes", None, mount, upright)
     return Image.open(io.BytesIO(data)).convert("RGB")
 
 
@@ -95,3 +95,13 @@ def test_image_rotation_follows_fit(fit: str) -> None:
     """Every fit mode fills the screen frame after rotating the image."""
     preview = _render(90, fit=fit)
     assert preview.size == (800, 480)
+
+
+@pytest.mark.parametrize(("rotation", "mount", "size"), [(90, 0, (480, 800)), (270, 0, (480, 800)), (180, 90, (800, 480)), (90, 90, (480, 800))])
+def test_upright_preview(rotation: int, mount: int, size: tuple[int, int]) -> None:
+    """An upright preview shows the image the right way up, in a frame turned to match."""
+    preview = _render(rotation, mount=mount, upright=True)
+    assert preview.size == size
+    width, height = size
+    # The gradient's dark top is at the top again.
+    assert _mean(preview, (0, 0, width, 60)) < _mean(preview, (0, height - 60, width, height)) - 50

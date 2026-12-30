@@ -111,6 +111,7 @@ class PreviewView(HomeAssistantView):
 
         Query: device_id, media_content_id, and optional fit / rotation /
         dither_mode overrides (otherwise the stored settings are used).
+        upright=1 turns the preview back by the image's own rotation.
         """
         manager = _manager(request)
         if manager is None:
@@ -167,6 +168,7 @@ class PreviewView(HomeAssistantView):
                 mount_rotation=settings["mount_rotation"],
                 optimise=settings["optimise"],
                 focus=settings["focus"],
+                upright=request.query.get("upright") == "1",
             )
         except (HomeAssistantError, ValueError, OSError) as err:
             _LOGGER.debug("Preview failed for %s: %s", media_id, err)
