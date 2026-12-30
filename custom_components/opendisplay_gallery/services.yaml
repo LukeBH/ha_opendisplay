@@ -188,7 +188,7 @@ add_ai_prompt:
     ai_entity_id: *ai_entity
     optimise_for_epaper: *epaper
 
-adjust_image:
+optimise_photo:
   fields:
     image:
       required: true
@@ -196,23 +196,48 @@ adjust_image:
         media:
           accept:
             - image/*
-    preset:
-      selector:
-        select:
-          translation_key: preset
-          options:
-            - epaper
-            - none
-    auto_levels:
+    enabled:
+      default: true
       selector:
         boolean:
-    brightness: &adjust
+    reset:
+      default: false
+      selector:
+        boolean:
+    lift:
       selector:
         number:
-          min: 0.3
-          max: 3
+          min: 1
+          max: 4
           step: 0.05
           mode: slider
-    contrast: *adjust
-    saturation: *adjust
-    sharpness: *adjust
+    midtones:
+      selector:
+        number: {min: 0.5, max: 1.5, step: 0.01, mode: slider}
+    black_point:
+      selector:
+        number: {min: 0, max: 0.3, step: 0.01, mode: slider}
+    white_point:
+      selector:
+        number: {min: 0.6, max: 1, step: 0.01, mode: slider}
+    local_contrast:
+      selector:
+        number: {min: 0, max: 1, step: 0.01, mode: slider}
+    sharpen:
+      selector:
+        number: {min: 0, max: 2, step: 0.05, mode: slider}
+    keep_yellow:
+      selector:
+        number: {min: 0, max: 1, step: 0.01, mode: slider}
+    keep_red:
+      selector:
+        number: {min: 0, max: 1, step: 0.01, mode: slider}
+    red_shift:
+      selector:
+        number: {min: 0, max: 2, step: 0.05, mode: slider}
+    crop_x:
+      selector:
+        number: {min: 0, max: 1, step: 0.01, mode: slider}
+    crop_y:
+      selector:
+        number: {min: 0, max: 1, step: 0.01, mode: slider}

@@ -10,10 +10,10 @@ from aiohttp import BodyPartReader, web
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.exceptions import HomeAssistantError
 
+from . import photo
 from .ai import is_ai
-from .const import ADJUST_KEYS, API_BASE, DOMAIN, FIT_MODES, MAX_UPLOAD_BYTES
+from .const import API_BASE, DOMAIN, FIT_MODES, MAX_UPLOAD_BYTES
 from .manager import GalleryManager
-from .media import normalize_adjust
 from .renderer import is_dashboard
 
 _LOGGER = logging.getLogger(__name__)
@@ -142,20 +142,15 @@ class PreviewView(HomeAssistantView):
                 settings["mount_rotation"] = int(mount) % 360
             except ValueError:
                 return web.Response(status=HTTPStatus.BAD_REQUEST)
-        if "adjust" in request.query:
-            # Live adjustments from the card, "auto_levels,brightness,contrast,saturation,sharpness".
-            parts = request.query["adjust"].split(",")
-            if len(parts) != 1 + len(ADJUST_KEYS):
-                return web.Response(status=HTTPStatus.BAD_REQUEST)
+        if (optimise := request.query.get("optimise")) is not None:
+            # The e-paper look being tried in the card: "off" or its values.
             try:
-                settings["adjust"] = normalize_adjust(
-                    {
-                        "auto_levels": parts[0] in ("1", "true"),
-                        **{k: float(v) for k, v in zip(ADJUST_KEYS, parts[1:], strict=True)},
-                    }
-                )
+                settings["optimise"] = photo.from_param(optimise)
             except ValueError:
                 return web.Response(status=HTTPStatus.BAD_REQUEST)
+        if (focus := request.query.get("focus")) is not None:
+            # Crop position "x,y" (0-1), or "" for the centre.
+            settings["focus"] = photo.normalize_focus(focus.split(",")) if focus else None
         if (tone := request.query.get("tone_compression")) is not None:
             try:
                 settings["tone_compression"] = float(tone) if tone else None
@@ -170,7 +165,8 @@ class PreviewView(HomeAssistantView):
                 dither_mode=settings["dither_mode"],
                 tone_compression=settings["tone_compression"],
                 mount_rotation=settings["mount_rotation"],
-                adjust=settings["adjust"],
+                optimise=settings["optimise"],
+                focus=settings["focus"],
             )
         except (HomeAssistantError, ValueError, OSError) as err:
             _LOGGER.debug("Preview failed for %s: %s", media_id, err)

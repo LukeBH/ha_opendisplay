@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "opendisplay_gallery"
 OPENDISPLAY_DOMAIN: Final = "opendisplay"
-VERSION: Final = "0.5.0"
+VERSION: Final = "0.6.0"
 
 STORAGE_KEY: Final = DOMAIN
 STORAGE_VERSION: Final = 1
@@ -34,7 +34,7 @@ DASHBOARD_CONTENT_TYPE: Final = "dashboard"
 DASHBOARD_PLAYLIST_NAME: Final = "Dashboard"
 DASHBOARD_RENDER_FOLDER: Final = ".dashboards"
 # Hidden folders (the media browser doesn't list folders starting with ".").
-PREPARED_FOLDER: Final = ".screens"  # adjusted photos, as last sent to each screen
+PREPARED_FOLDER: Final = ".screens"  # prepared photos, as last sent to each screen
 AI_WORK_FOLDER: Final = ".ai"  # latest image of each AI prompt item, restyle sources
 AI_FOLDER: Final = "ai"  # generated images (visible in the media browser)
 AI_SOURCE_MAX: Final = 1536  # photos sent to the AI for restyling are scaled to this
@@ -42,16 +42,6 @@ AI_PREFIX: Final = f"{DOMAIN}://ai/"
 AI_CONTENT_TYPE: Final = "ai"
 AI_ITEM_KEYS: Final = ("prompt", "ai_entity_id", "epaper")
 
-# Photo adjustments (applied before the image is sent)
-ADJUST_KEYS: Final = ("brightness", "contrast", "saturation", "sharpness")
-ADJUST_RANGE: Final = (0.3, 3.0)
-EPAPER_PRESET: Final = {
-    "auto_levels": True,
-    "brightness": 1.05,
-    "contrast": 1.15,
-    "saturation": 1.4,
-    "sharpness": 1.4,
-}
 DASHBOARD_CACHE_SECONDS: Final = 120
 RENDER_TIMEOUT_SECONDS: Final = 120
 

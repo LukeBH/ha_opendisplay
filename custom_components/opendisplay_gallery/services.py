@@ -8,10 +8,9 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, cal
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
+from . import photo
 from .compat import vol
 from .const import (
-    ADJUST_KEYS,
-    ADJUST_RANGE,
     ATTR_ENABLED,
     ATTR_FIT,
     ATTR_IMAGE,
@@ -23,7 +22,6 @@ from .const import (
     ATTR_TITLE,
     DASHBOARD_CONTENT_TYPE,
     DOMAIN,
-    EPAPER_PRESET,
     FIT_MODES,
     ROTATIONS,
 )
@@ -90,7 +88,9 @@ SCHEMA_SHOW_DASHBOARD = vol.Schema(
 ATTR_PROMPT = "prompt"
 ATTR_AI_ENTITY = "ai_entity_id"
 ATTR_EPAPER = "optimise_for_epaper"
-ATTR_PRESET = "preset"
+ATTR_RESET = "reset"
+ATTR_CROP_X = "crop_x"
+ATTR_CROP_Y = "crop_y"
 
 SCHEMA_GENERATE = vol.Schema(
     {
@@ -113,13 +113,17 @@ SCHEMA_ADD_AI_PROMPT = vol.Schema(
         vol.Optional(ATTR_EPAPER, default=True): cv.boolean,
     }
 )
-ADJUST_VALUE = vol.All(vol.Coerce(float), vol.Range(min=ADJUST_RANGE[0], max=ADJUST_RANGE[1]))
-SCHEMA_ADJUST = vol.Schema(
+SCHEMA_OPTIMISE = vol.Schema(
     {
         vol.Required(ATTR_IMAGE): IMAGE,
-        vol.Optional(ATTR_PRESET): vol.In(["epaper", "none"]),
-        vol.Optional("auto_levels"): cv.boolean,
-        **{vol.Optional(key): ADJUST_VALUE for key in ADJUST_KEYS},
+        vol.Optional(ATTR_ENABLED, default=True): cv.boolean,
+        vol.Optional(ATTR_RESET, default=False): cv.boolean,
+        **{
+            vol.Optional(name): vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            for name, (_, low, high) in photo.PARAMS.items()
+        },
+        vol.Optional(ATTR_CROP_X): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
+        vol.Optional(ATTR_CROP_Y): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
     }
 )
 SCHEMA_CREATE_PLAYLIST = vol.Schema(
@@ -267,15 +271,22 @@ def async_setup_services(hass: HomeAssistant) -> None:
         manager.store.add_items(playlist["id"], [item])
         manager.playlists_changed(playlist["id"])
 
-    async def adjust_image(call: ServiceCall) -> None:
+    async def optimise_photo(call: ServiceCall) -> None:
         manager = _manager(hass)
-        changes: dict[str, Any] = {}
-        if (preset := call.data.get(ATTR_PRESET)) == "epaper":
-            changes.update(EPAPER_PRESET)
-        elif preset == "none":
-            changes.update({"auto_levels": False, **dict.fromkeys(ADJUST_KEYS, 1.0)})
-        changes.update({k: call.data[k] for k in ("auto_levels", *ADJUST_KEYS) if k in call.data})
         media_id = call.data[ATTR_IMAGE]["media_content_id"]
+        current = manager.store.image_settings(media_id)
+        changes: dict[str, Any] = {}
+        if call.data[ATTR_ENABLED]:
+            # Settings given here change the current ones (or the defaults).
+            base = {} if call.data[ATTR_RESET] else current["optimise"] or {}
+            changes["optimise"] = {**photo.DEFAULTS, **base, **{k: call.data[k] for k in photo.PARAMS if k in call.data}}
+        else:
+            changes["optimise"] = None
+        if ATTR_CROP_X in call.data or ATTR_CROP_Y in call.data or call.data[ATTR_RESET]:
+            x, y = current["focus"] or (0.5, 0.5)
+            if call.data[ATTR_RESET]:
+                x = y = 0.5
+            changes["focus"] = [call.data.get(ATTR_CROP_X, x), call.data.get(ATTR_CROP_Y, y)]
         manager.store.set_image_settings(media_id, **changes)
         manager.media.invalidate(media_id)
         manager.notify()
@@ -301,7 +312,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register(DOMAIN, "add_dashboard_page", add_dashboard_page, SCHEMA_ADD_DASHBOARD)
     register(DOMAIN, "show_dashboard_page", show_dashboard_page, SCHEMA_SHOW_DASHBOARD)
     register(DOMAIN, "add_ai_prompt", add_ai_prompt, SCHEMA_ADD_AI_PROMPT)
-    register(DOMAIN, "adjust_image", adjust_image, SCHEMA_ADJUST)
+    register(DOMAIN, "optimise_photo", optimise_photo, SCHEMA_OPTIMISE)
     register(
         DOMAIN,
         "generate_image",

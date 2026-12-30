@@ -6,7 +6,7 @@
 
 const DOMAIN = "opendisplay_gallery";
 const API = "/api/opendisplay_gallery";
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.6.0";
 
 const FIT_LABELS = {
   cover: "Crop to fill",
@@ -59,12 +59,26 @@ const dashboardPath = (mcid) => String(mcid || "").slice(DASHBOARD_PREFIX.length
 
 const AI_PREFIX = `${DOMAIN}://ai/`;
 const isAi = (mcid) => String(mcid || "").startsWith(AI_PREFIX);
-const ADJUST_KEYS = ["brightness", "contrast", "saturation", "sharpness"];
-const ADJUST_LABELS = { brightness: "Brightness", contrast: "Contrast", saturation: "Saturation", sharpness: "Sharpness" };
-const ADJUST_DEFAULTS = { auto_levels: false, brightness: 1, contrast: 1, saturation: 1, sharpness: 1 };
-const EPAPER_PRESET = { auto_levels: true, brightness: 1.05, contrast: 1.15, saturation: 1.4, sharpness: 1.4 };
-const adjustParam = (a) => [a?.auto_levels ? 1 : 0, ...ADJUST_KEYS.map((k) => Number(a?.[k] ?? 1))].join(",");
-const isAdjusted = (a) => !!a && (a.auto_levels || ADJUST_KEYS.some((k) => Math.abs(Number(a[k] ?? 1) - 1) > 0.005));
+// The e-paper look's settings (ranges and defaults come from the integration).
+const OPTIMISE_GROUPS = [
+  ["Tone", [
+    ["lift", "Brightness lift", 0.05, "1 = none. 2.8 suits a very dark photo."],
+    ["midtones", "Midtones", 0.01, "Lower is brighter; 1 = none."],
+    ["local_contrast", "Local contrast", 0.01, "0 = none."],
+    ["sharpen", "Sharpening", 0.05, "0 = none."],
+  ]],
+  ["Colour", [
+    ["keep_yellow", "Yellow in highlights", 0.01, "Lower stops pale areas turning yellow; 1 = unchanged."],
+    ["keep_red", "Red in highlights", 0.01, "1 = unchanged."],
+    ["red_shift", "Pinks & purples to red", 0.05, "Moves burgundy, pink and purple towards the red ink; 0 = off."],
+  ]],
+  ["Levels", [
+    ["black_point", "Black point", 0.01, "Lightness that becomes black."],
+    ["white_point", "White point", 0.01, "Lightness that becomes white."],
+  ]],
+];
+const optimiseParam = (o, names) => (o ? names.map((n) => Number(o[n])).join(",") : "off");
+const focusParam = (f) => (f ? `${f[0]},${f[1]}` : "");
 const RESTYLE_PRESETS = [
   ["Edwardian Christmas", "Restyle this photo as a hand-painted Edwardian Christmas card: rich festive reds and greens, warm candlelight, snow, holly and period clothing, with an ornate border."],
   ["Watercolour", "Repaint this photo as a loose watercolour painting with bold washes of colour and clean white paper showing through."],
@@ -257,7 +271,16 @@ class OpenDisplayGalleryCard extends HTMLElement {
   }
 
   _imageSettings(mcid) {
-    return { fit: "cover", rotation: 0, dither_mode: null, ...ADJUST_DEFAULTS, ...(this._state?.images?.[mcid] || {}) };
+    return { fit: "cover", rotation: 0, dither_mode: null, optimise: null, focus: null, ...(this._state?.images?.[mcid] || {}) };
+  }
+
+  /** Names of the e-paper look's settings, in the order the preview URL uses. */
+  get _optimiseNames() {
+    return Object.keys(this._state?.options?.optimise || {});
+  }
+
+  get _optimiseDefaults() {
+    return Object.fromEntries(Object.entries(this._state?.options?.optimise || {}).map(([n, [def]]) => [n, def]));
   }
 
   async _ws(type, data = {}) {
@@ -401,10 +424,10 @@ class OpenDisplayGalleryCard extends HTMLElement {
       if (shown.applied) {
         // Exactly what was sent, even if the image's settings changed since.
         const a = shown.applied;
-        params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "", adjust: adjustParam(a.adjust) };
+        params = { fit: a.fit, rotation_total: a.rotation, mount_rotation: a.mount_rotation ?? "", dither_mode: a.dither_mode, tone_compression: a.tone_compression ?? "", ...("optimise" in a ? { optimise: optimiseParam(a.optimise, this._optimiseNames), focus: focusParam(a.focus) } : {}) };
       } else {
         const settings = this._imageSettings(shown.media_content_id);
-        params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression, adjustParam(settings)].join("|") };
+        params = { v: [settings.fit, settings.rotation, settings.dither_mode, screen.settings.rotation, screen.settings.dither_mode, screen.settings.tone_compression, optimiseParam(settings.optimise, this._optimiseNames), focusParam(settings.focus)].join("|") };
         if (shown.fit) params.fit = shown.fit;
         if (shown.rotation !== undefined && shown.rotation !== null) params.rotation = shown.rotation;
       }
@@ -502,7 +525,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
               : `<img data-src="${esc(this._thumbUrl(item.media_content_id))}" alt="" draggable="false">`}
           <span class="badge">${index + 1}</span>
           ${isAi(item.media_content_id) ? `<span class="ai-badge" title="A new AI image each time"><ha-icon icon="mdi:creation"></ha-icon></span>` : ""}
-          ${isAdjusted(this._imageSettings(item.media_content_id)) ? `<span class="adj-badge" title="Photo adjusted"><ha-icon icon="mdi:auto-fix"></ha-icon></span>` : ""}
+          ${this._imageSettings(item.media_content_id).optimise ? `<span class="adj-badge" title="Optimised for e-paper"><ha-icon icon="mdi:auto-fix"></ha-icon></span>` : ""}
           ${item.id === currentId ? `<span class="live"><ha-icon icon="mdi:monitor-eye"></ha-icon></span>` : ""}
           <div class="tile-bar">
             <span class="tile-title" title="${esc(item.title)}">${esc(item.title)}</span>
@@ -933,14 +956,25 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <div class="dialog-actions"><button class="btn" data-dlg="cancel">Cancel</button><button class="btn danger-fill" data-dlg="ok">${esc(d.okText)}</button></div>`;
     host.innerHTML = `<div class="backdrop" data-dlg="backdrop"><div class="dialog ${d.type}" role="dialog">${content}</div></div>`;
     this._hydrateImages(host);
+    if (d.type === "image") {
+      // The photo's shape decides which way the crop position can move.
+      const original = host.querySelector(".frame.original img:not(.over)");
+      original?.addEventListener("load", () => {
+        const aspect = original.naturalWidth / original.naturalHeight;
+        if (this._dialog === d && aspect && Math.abs((d.aspect || 0) - aspect) > 0.001) {
+          d.aspect = aspect;
+          this._renderDialog();
+        }
+      }, { once: true });
+    }
     if (!host.dataset.bound) {
       host.dataset.bound = "1";
       host.addEventListener("click", (ev) => this._onDialogClick(ev));
       host.addEventListener("change", (ev) => this._onDialogChange(ev));
       host.addEventListener("input", (ev) => {
         const d = this._dialog;
-        if (ev.target.dataset?.adjust && d?.type === "image") {
-          this._onAdjustInput(ev.target);
+        if ((ev.target.dataset?.opt || ev.target.dataset?.focus) && d?.type === "image") {
+          this._onSliderInput(ev.target);
           return;
         }
         const key = ev.target.dataset?.dlgInput;
@@ -1183,22 +1217,8 @@ class OpenDisplayGalleryCard extends HTMLElement {
         <button class="btn" data-dlg="save-prompt"><ha-icon icon="mdi:content-save-outline"></ha-icon>Save prompt</button>
         <button class="btn" data-dlg="keep-ai"><ha-icon icon="mdi:image-plus"></ha-icon>Keep latest image</button>
       </div>` : "";
-    const adjust = page ? "" : `
-      <details class="adjust" ${isAdjusted(d) ? "open" : ""}>
-        <summary><ha-icon icon="mdi:auto-fix"></ha-icon>Optimise photo ${isAdjusted(d) ? `<em class="pill">On</em>` : ""}</summary>
-        <div class="row wrap">
-          <button class="btn" data-dlg="preset-epaper"><ha-icon icon="mdi:palette"></ha-icon>Optimise for e-paper</button>
-          <label class="check-row"><input type="checkbox" data-dlg="auto-levels" ${d.auto_levels ? "checked" : ""}>Auto levels</label>
-          <span class="grow"></span>
-          <button class="btn" data-dlg="preset-none" ${isAdjusted(d) ? "" : "disabled"}>Reset</button>
-        </div>
-        <div class="sliders">${ADJUST_KEYS.map((k) => `
-          <label class="slider"><span>${ADJUST_LABELS[k]}</span>
-            <input type="range" min="0.3" max="2.5" step="0.05" value="${Number(d[k] ?? 1)}" data-adjust="${k}">
-            <output data-adjust-out="${k}">${Number(d[k] ?? 1).toFixed(2)}</output></label>`).join("")}
-        </div>
-        <p class="hint">Applied before the image is dithered and sent. E-paper shows fewer colours than a phone screen, so stronger contrast and colour usually look better.${this._aiEntities.some((e) => e.attachments) && !aiItem ? " To redraw the photo in a new style, use <b>Restyle with AI</b>." : ""}</p>
-      </details>`;
+    const optimise = page ? "" : this._optimiseHtml(d, aiItem);
+    const crop = d.fit === "cover" ? this._cropHtml(d, screen) : "";
     return `
       <h2>${esc(d.item.title)}</h2>
       ${aiFields}
@@ -1209,10 +1229,11 @@ class OpenDisplayGalleryCard extends HTMLElement {
         ${original}
         <figure><div class="frame loading-img" style="aspect-ratio:${aspect}"><img data-preview data-src="${esc(previewSrc)}" alt=""></div><figcaption>On ${esc(screen.name)}</figcaption></figure>
       </div>
-      ${adjust}
+      ${optimise}
       <div class="field"><span>Fit</span><div class="seg">${opts.fit_modes
         .map((f) => `<button class="${d.fit === f ? "on" : ""}" data-dlg="fit" data-value="${f}">${FIT_LABELS[f] || f}</button>`)
-        .join("")}</div></div>`}
+        .join("")}</div></div>
+      ${crop}`}
       <div class="row wrap">
         <div class="field"><span>Rotate image</span><div class="seg">${opts.rotations
           .map((r) => `<button class="${Number(d.rotation) === r ? "on" : ""}" data-dlg="rotation" data-value="${r}">${r}°</button>`)
@@ -1225,7 +1246,7 @@ class OpenDisplayGalleryCard extends HTMLElement {
       </div>
       <p class="hint">${page
         ? "Rotation and dithering are saved for this page. The page is rendered at the screen's size, so it always fills it."
-        : "Fit, rotation, dithering and photo adjustments are saved for this image, everywhere it is used."}</p>
+        : "These settings are saved for this image, everywhere it is used."}</p>
       <div class="dialog-actions">
         <button class="icon-btn" title="Move earlier" data-dlg="move" data-delta="-1" ${index <= 0 ? "disabled" : ""}><ha-icon icon="mdi:arrow-left"></ha-icon></button>
         <button class="icon-btn" title="Move later" data-dlg="move" data-delta="1" ${index >= playlist.items.length - 1 ? "disabled" : ""}><ha-icon icon="mdi:arrow-right"></ha-icon></button>
@@ -1244,19 +1265,78 @@ class OpenDisplayGalleryCard extends HTMLElement {
       rotation: d.rotation,
       dither_mode: d.dither_mode || "",
       mount_rotation: screen.settings.rotation,
-      adjust: isDashboard(d.item.media_content_id) ? undefined : adjustParam(d),
+      optimise: isDashboard(d.item.media_content_id) ? undefined : optimiseParam(d.optimise, this._optimiseNames),
+      focus: isDashboard(d.item.media_content_id) ? undefined : focusParam(d.focus),
       t: isAi(d.item.media_content_id) ? this._aiStamp(d.item.media_content_id) : undefined,
       v: [screen.settings.dither_mode, screen.settings.tone_compression].join("|"),
     });
   }
 
+  /** Crop position: only the direction the photo is cropped in can move. */
+  _cropHtml(d, screen) {
+    let frame = screen.width && screen.height ? screen.width / screen.height : 5 / 3;
+    if ([90, 270].includes(Number(screen.settings.rotation))) frame = 1 / frame;
+    if ([90, 270].includes(Number(d.rotation))) frame = 1 / frame; // in the photo's own orientation
+    const across = !d.aspect || d.aspect > frame * 1.01;
+    const down = !d.aspect || d.aspect < frame / 1.01;
+    if (!across && !down) return `<p class="hint">The photo already has the screen's shape, so nothing is cropped.</p>`;
+    return `
+      <div class="field"><span>Crop position <small>(which part of the photo to keep)</small></span>
+        <div class="sliders">
+          ${across ? this._sliderHtml("focus", "0", "Across", d.focus ? d.focus[0] : 0.5, 0, 1, 0.01, "Left", "Right") : ""}
+          ${down ? this._sliderHtml("focus", "1", "Down", d.focus ? d.focus[1] : 0.5, 0, 1, 0.01, "Top", "Bottom") : ""}
+        </div>
+        ${d.focus ? `<div><button class="link small" data-dlg="focus-centre">Centre</button></div>` : ""}
+      </div>`;
+  }
+
+  _optimiseHtml(d, aiItem) {
+    const on = !!d.optimise;
+    const ranges = this._state.options.optimise || {};
+    const groups = !on ? "" : OPTIMISE_GROUPS.map(([title, params]) => {
+      const sliders = params.filter(([name]) => ranges[name]).map(([name, label, step, hint]) => {
+        const [, min, max] = ranges[name];
+        return this._sliderHtml("opt", name, label, d.optimise[name], min, max, step, null, null, hint);
+      }).join("");
+      return title === "Levels"
+        ? `<details class="sub-group"><summary>${title}</summary><div class="sliders">${sliders}</div></details>`
+        : `<div class="group-title">${title}</div><div class="sliders">${sliders}</div>`;
+    }).join("");
+    return `
+      <details class="adjust" ${on ? "open" : ""}>
+        <summary><ha-icon icon="mdi:auto-fix"></ha-icon>Optimise for e-paper ${on ? `<em class="pill">On</em>` : ""}</summary>
+        <div class="row wrap">
+          <label class="check-row"><input type="checkbox" data-dlg="optimise" ${on ? "checked" : ""}>Brighter tones, local contrast and colours tuned for the screen's inks</label>
+          <span class="grow"></span>
+          ${on ? `<button class="btn" data-dlg="optimise-defaults">Default settings</button>` : ""}
+        </div>
+        ${groups}
+        <p class="hint">The look is applied before the photo is dithered and sent; the original is never changed. The defaults lift dark photos a lot: lower <b>Brightness lift</b> for photos that are already bright.${this._aiEntities.some((e) => e.attachments) && !aiItem ? " To redraw the photo in a new style, use <b>Restyle with AI</b>." : ""}</p>
+      </details>`;
+  }
+
+  _sliderHtml(kind, key, label, value, min, max, step, minLabel = null, maxLabel = null, hint = "") {
+    return `
+      <label class="slider" title="${esc(hint)}"><span>${esc(label)}</span>
+        ${minLabel ? `<small>${esc(minLabel)}</small>` : ""}
+        <input type="range" min="${min}" max="${max}" step="${step}" value="${Number(value)}" data-${kind}="${esc(key)}">
+        ${maxLabel ? `<small>${esc(maxLabel)}</small>` : `<output data-out="${kind}-${esc(key)}">${Number(value).toFixed(2)}</output>`}
+      </label>`;
+  }
+
   /** A slider moved: update its number now and the preview shortly after. */
-  _onAdjustInput(input) {
+  _onSliderInput(input) {
     const d = this._dialog;
-    const key = input.dataset.adjust;
-    d[key] = Number(input.value);
-    const out = this.shadowRoot.querySelector(`[data-adjust-out="${key}"]`);
-    if (out) out.textContent = d[key].toFixed(2);
+    const value = Number(input.value);
+    if (input.dataset.opt) {
+      d.optimise = { ...d.optimise, [input.dataset.opt]: value };
+      const out = this.shadowRoot.querySelector(`[data-out="opt-${input.dataset.opt}"]`);
+      if (out) out.textContent = value.toFixed(2);
+    } else {
+      const focus = [...(d.focus || [0.5, 0.5])];
+      focus[Number(input.dataset.focus)] = value;
+      d.focus = focus;
+    }
     clearTimeout(this._adjustTimer);
     this._adjustTimer = setTimeout(() => {
       const img = this.shadowRoot.querySelector(".dialog-host img[data-preview]");
@@ -1530,8 +1610,8 @@ class OpenDisplayGalleryCard extends HTMLElement {
     }
     if (d.type === "image") {
       if (action === "fit") await this._saveImageSettings({ fit: el.dataset.value });
-      else if (action === "preset-epaper") await this._saveImageSettings({ ...EPAPER_PRESET });
-      else if (action === "preset-none") await this._saveImageSettings({ ...ADJUST_DEFAULTS });
+      else if (action === "optimise-defaults") await this._saveImageSettings({ optimise: this._optimiseDefaults });
+      else if (action === "focus-centre") await this._saveImageSettings({ focus: null });
       else if (action === "restyle") {
         this._openAiDialog({ playlistId: d.playlistId, mode: "restyle", source: d.item.media_content_id, sourceTitle: d.item.title, fit: d.fit, rotation: d.rotation });
       } else if (action === "save-prompt") {
@@ -1584,8 +1664,9 @@ class OpenDisplayGalleryCard extends HTMLElement {
     }
     if (d?.type !== "image") return;
     if (key === "dither") await this._saveImageSettings({ dither_mode: ev.target.value || null });
-    else if (key === "auto-levels") await this._saveImageSettings({ auto_levels: ev.target.checked });
-    else if (ev.target.dataset.adjust) await this._saveImageSettings({ [ev.target.dataset.adjust]: Number(ev.target.value) });
+    else if (key === "optimise") await this._saveImageSettings({ optimise: ev.target.checked ? this._optimiseDefaults : null });
+    else if (ev.target.dataset.opt) await this._saveImageSettings({ optimise: d.optimise });
+    else if (ev.target.dataset.focus) await this._saveImageSettings({ focus: d.focus });
     else if (key === "item-epaper") {
       await this._ws("playlist/update_item", { playlist_id: d.playlistId, item_id: d.itemId, epaper: ev.target.checked });
       d.item = { ...d.item, epaper: ev.target.checked };
@@ -1805,10 +1886,14 @@ const STYLES = `
   details.adjust summary { cursor: pointer; display: flex; align-items: center; gap: 6px; font-weight: 500; list-style: none; }
   details.adjust summary::-webkit-details-marker { display: none; }
   details.adjust > * + * { margin-top: 10px; }
+  .group-title { font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--secondary-text-color); }
+  details.sub-group summary { cursor: pointer; font-size: .8rem; font-weight: 500; text-transform: uppercase; letter-spacing: .04em; color: var(--secondary-text-color); }
+  details.sub-group .sliders { margin-top: 8px; }
+  .slider small { font-size: .75rem; color: var(--secondary-text-color); }
   .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 20px; }
   @media (max-width: 600px) { .sliders { grid-template-columns: 1fr; } }
   .slider { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--secondary-text-color); }
-  .slider span { width: 78px; }
+  .slider span { width: 150px; flex-shrink: 0; }
   .slider output { width: 36px; text-align: right; font-variant-numeric: tabular-nums; color: var(--primary-text-color); }
   .link.small { font-size: .8rem; display: inline-flex; align-items: center; gap: 2px; vertical-align: middle; --mdc-icon-size: 16px; }
   .row.center, .hint.center { justify-content: center; text-align: center; }
