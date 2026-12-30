@@ -24,6 +24,7 @@ from .const import (
     DEFAULT_DITHER,
     DEFAULT_FIT,
     DEFAULT_REFRESH,
+    DASHBOARD_PREFIX,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -71,9 +72,14 @@ _LEGACY_ADJUST = ("auto_levels", "brightness", "contrast", "saturation", "sharpn
 
 
 def _migrate_image(settings: dict[str, Any]) -> dict[str, Any]:
-    """Photos adjusted with the old sliders get the e-paper look instead."""
+    """Bring settings saved by older versions up to date."""
+    optimise = settings.get("optimise")
+    if isinstance(optimise, dict) and "auto_lift" not in optimise:
+        # Optimised before automatic lift (0.6): keep the lift that was chosen.
+        settings = {**settings, "optimise": {**optimise, "auto_lift": 0.0}}
     if not any(key in settings for key in _LEGACY_ADJUST):
         return settings
+    # Photos adjusted with the sliders of 0.5.0 get the e-paper look instead.
     adjusted = settings.get("auto_levels") or any(
         abs(float(settings.get(key, 1.0)) - 1.0) > 0.005 for key in _LEGACY_ADJUST[1:]
     )
@@ -293,6 +299,23 @@ class GalleryStore:
         else:
             self.images.pop(media_content_id, None)
         self.async_save()
+
+    def optimise_playlist(self, playlist_id: str, *, enabled: bool, reset: bool = False) -> int:
+        """Turn the e-paper look on or off for every photo in a playlist.
+
+        Turning it on keeps the settings of photos that already have it, unless
+        ``reset``. Dashboard pages are skipped. Returns the number of photos.
+        """
+        photos = {
+            item["media_content_id"]
+            for item in self.playlists[playlist_id]["items"]
+            if not item["media_content_id"].startswith(DASHBOARD_PREFIX)
+        }
+        for media_id in photos:
+            current = self.image_settings(media_id)["optimise"]
+            optimise = (current if current and not reset else True) if enabled else None
+            self.set_image_settings(media_id, optimise=optimise)
+        return len(photos)
 
     # ------------------------------------------------------------------ playback
 

@@ -92,6 +92,8 @@ def async_register(hass: HomeAssistant) -> None:
         ws_playlist_remove_item,
         ws_playlist_reorder,
         ws_image_update,
+        ws_playlist_optimise,
+        ws_image_lift,
         ws_playlist_update_item,
         ws_ai_generate,
         ws_ai_add_prompt,
@@ -280,6 +282,50 @@ async def ws_image_update(manager: GalleryManager, msg: dict[str, Any]) -> Any:
     manager.media.invalidate(msg["media_content_id"])
     manager.notify()
     return manager.store.image_settings(msg["media_content_id"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "image/lift",
+        vol.Required("device_id"): str,
+        vol.Required("media_content_id"): str,
+        vol.Optional("fit"): vol.In(FIT_MODES),
+        vol.Optional("rotation"): vol.All(vol.Coerce(int), vol.In(ROTATIONS)),
+    }
+)
+@_handler
+async def ws_image_lift(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """The brightness lift that automatic lift chooses for a photo on a screen."""
+    target = {k: msg[k] for k in ("media_content_id", "fit", "rotation") if k in msg}
+    settings = manager.effective_settings(msg["device_id"], target)
+    try:
+        lift = await manager.media.async_chosen_lift(
+            msg["device_id"],
+            msg["media_content_id"],
+            fit=settings["fit"],
+            rotation=settings["rotation"],
+            mount_rotation=settings["mount_rotation"],
+            optimise={**photo.DEFAULTS, **(settings["optimise"] or {}), "auto_lift": 1.0},
+        )
+    except (ValueError, OSError) as err:
+        raise HomeAssistantError(f"Could not read the photo: {err}") from err
+    return {"lift": lift}
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): PREFIX + "playlist/optimise",
+        vol.Required("playlist_id"): str,
+        vol.Required("enabled"): bool,
+        # Give every photo the default settings, not just those without the look.
+        vol.Optional("reset", default=False): bool,
+    }
+)
+@_handler
+async def ws_playlist_optimise(manager: GalleryManager, msg: dict[str, Any]) -> Any:
+    """Turn the e-paper look on or off for every photo in a playlist."""
+    count = manager.optimise_playlist(msg["playlist_id"], enabled=msg["enabled"], reset=msg["reset"])
+    return {"photos": count}
 
 
 # ------------------------------------------------------------------- screens

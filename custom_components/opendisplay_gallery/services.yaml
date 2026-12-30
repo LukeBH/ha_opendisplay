@@ -188,6 +188,21 @@ add_ai_prompt:
     ai_entity_id: *ai_entity
     optimise_for_epaper: *epaper
 
+optimise_playlist:
+  fields:
+    playlist:
+      required: true
+      example: My images
+      selector:
+        text:
+    enabled:
+      default: true
+      selector:
+        boolean:
+    reset:
+      default: false
+      selector:
+        boolean:
 optimise_photo:
   fields:
     image:
@@ -202,6 +217,9 @@ optimise_photo:
         boolean:
     reset:
       default: false
+      selector:
+        boolean:
+    auto_lift:
       selector:
         boolean:
     lift:

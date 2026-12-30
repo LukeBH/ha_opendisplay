@@ -289,6 +289,23 @@ class MediaHelper:
         self._previews.put(key, data)
         return data
 
+    async def async_chosen_lift(
+        self,
+        device_id: str,
+        media_content_id: str,
+        *,
+        fit: str,
+        rotation: int,
+        mount_rotation: int,
+        optimise: dict[str, float],
+    ) -> float:
+        """The brightness lift the e-paper look uses for a photo on a screen."""
+        frame = render_size(self.screen_info(device_id), rotation, mount_rotation)
+        image = await self.async_load(media_content_id, frame)
+        return await self.hass.async_add_executor_job(
+            photo.chosen_lift, image, frame, fit, optimise
+        )
+
     def invalidate(self, media_content_id: str | None = None) -> None:
         """Drop cached previews (e.g. after a settings change or a new render)."""
         if media_content_id is None:

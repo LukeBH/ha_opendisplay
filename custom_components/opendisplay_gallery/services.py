@@ -119,11 +119,22 @@ SCHEMA_OPTIMISE = vol.Schema(
         vol.Optional(ATTR_ENABLED, default=True): cv.boolean,
         vol.Optional(ATTR_RESET, default=False): cv.boolean,
         **{
-            vol.Optional(name): vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            vol.Optional(name): (
+                vol.All(cv.boolean, vol.Coerce(float))
+                if name in photo.SWITCHES
+                else vol.All(vol.Coerce(float), vol.Range(min=low, max=high))
+            )
             for name, (_, low, high) in photo.PARAMS.items()
         },
         vol.Optional(ATTR_CROP_X): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
         vol.Optional(ATTR_CROP_Y): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
+    }
+)
+SCHEMA_OPTIMISE_PLAYLIST = vol.Schema(
+    {
+        vol.Required(ATTR_PLAYLIST): cv.string,
+        vol.Optional(ATTR_ENABLED, default=True): cv.boolean,
+        vol.Optional(ATTR_RESET, default=False): cv.boolean,
     }
 )
 SCHEMA_CREATE_PLAYLIST = vol.Schema(
@@ -279,7 +290,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if call.data[ATTR_ENABLED]:
             # Settings given here change the current ones (or the defaults).
             base = {} if call.data[ATTR_RESET] else current["optimise"] or {}
-            changes["optimise"] = {**photo.DEFAULTS, **base, **{k: call.data[k] for k in photo.PARAMS if k in call.data}}
+            given = {k: call.data[k] for k in photo.PARAMS if k in call.data}
+            if "lift" in given and "auto_lift" not in given:
+                given["auto_lift"] = 0.0  # a lift given by hand replaces the automatic one
+            changes["optimise"] = {**photo.DEFAULTS, **base, **given}
         else:
             changes["optimise"] = None
         if ATTR_CROP_X in call.data or ATTR_CROP_Y in call.data or call.data[ATTR_RESET]:
@@ -290,6 +304,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         manager.store.set_image_settings(media_id, **changes)
         manager.media.invalidate(media_id)
         manager.notify()
+
+    async def optimise_playlist(call: ServiceCall) -> dict[str, Any]:
+        manager = _manager(hass)
+        playlist = manager.require_playlist(call.data[ATTR_PLAYLIST])
+        count = manager.optimise_playlist(
+            playlist["id"], enabled=call.data[ATTR_ENABLED], reset=call.data[ATTR_RESET]
+        )
+        return {"photos": count}
 
     async def create_playlist(call: ServiceCall) -> dict[str, Any]:
         manager = _manager(hass)
@@ -313,6 +335,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
     register(DOMAIN, "show_dashboard_page", show_dashboard_page, SCHEMA_SHOW_DASHBOARD)
     register(DOMAIN, "add_ai_prompt", add_ai_prompt, SCHEMA_ADD_AI_PROMPT)
     register(DOMAIN, "optimise_photo", optimise_photo, SCHEMA_OPTIMISE)
+    hass.services.async_register(
+        DOMAIN,
+        "optimise_playlist",
+        optimise_playlist,
+        SCHEMA_OPTIMISE_PLAYLIST,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     register(
         DOMAIN,
         "generate_image",
